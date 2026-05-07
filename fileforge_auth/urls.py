@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from django.urls import path
+from rest_framework.permissions import AllowAny
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .views import (
@@ -15,11 +16,22 @@ from .views import (
 )
 from storage.views import AppProviderDetailView, AppProviderListCreateView
 
+
+class _PublicTokenObtainView(TokenObtainPairView):
+    """Token obtain endpoint — explicitly public (no auth required)."""
+    permission_classes = [AllowAny]
+
+
+class _PublicTokenRefreshView(TokenRefreshView):
+    """Token refresh endpoint — explicitly public (no auth required)."""
+    permission_classes = [AllowAny]
+
+
 urlpatterns = [
     # ── Auth ────────────────────────────────────────────────────────────────
     path("register/", RegisterView.as_view(), name="auth-register"),
-    path("token/", TokenObtainPairView.as_view(), name="auth-token"),
-    path("token/refresh/", TokenRefreshView.as_view(), name="auth-token-refresh"),
+    path("token/", _PublicTokenObtainView.as_view(), name="auth-token"),
+    path("token/refresh/", _PublicTokenRefreshView.as_view(), name="auth-token-refresh"),
 
     # ── Developer profile ───────────────────────────────────────────────────
     path("me/", MeView.as_view(), name="auth-me"),

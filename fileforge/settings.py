@@ -11,12 +11,17 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 
-SECRET_KEY = os.environ.get(
-    "SECRET_KEY",
-    "django-insecure-dev-only-key-do-not-use-in-production",
-)
+_INSECURE_KEY = "django-insecure-dev-only-key-do-not-use-in-production"
+
+SECRET_KEY = os.environ.get("SECRET_KEY", _INSECURE_KEY)
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
+
+if not DEBUG and SECRET_KEY == _INSECURE_KEY:
+    raise RuntimeError(
+        "SECURITY ERROR: SECRET_KEY has not been set. "
+        "Set the SECRET_KEY environment variable before running in production."
+    )
 
 # Detect if running on PythonAnywhere
 ON_PYTHONANYWHERE = True
@@ -187,7 +192,7 @@ CORS_ALLOW_CREDENTIALS = True
 FILEFORGE_TEMP_DIR = Path(
     os.environ.get("FILEFORGE_TEMP_DIR", BASE_DIR / "tmp_uploads")
 )
-FILEFORGE_TEMP_DIR.mkdir(parents=True, exist_ok=True)
+# Directory is created in storage.apps.StorageConfig.ready() — not here.
 
 FILEFORGE_MAX_UPLOAD_SIZE = int(
     os.environ.get("FILEFORGE_MAX_UPLOAD_SIZE", 100 * 1024 * 1024)  # 100MB

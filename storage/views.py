@@ -1,19 +1,17 @@
 """DRF views for FileForge storage API.
 
-Authentication is now handled by ``ApiKeyAuthentication``.  On a
+Authentication is handled by ``ApiKeyAuthentication``.  On a
 successfully authenticated request:
     request.user  → DeveloperUser
     request.auth  → ApiKey instance
 
-``_resolve_owner`` reads the owner slug directly from
-``request.auth.app.owner_slug``.  The legacy ``X-App-Owner`` header
-fallback is kept so that existing integrations and the test-runner
-continue to work during a transition period; it is ignored once a valid
-API key is present.
+``_resolve_owner`` reads the owner slug exclusively from
+``request.auth.app.owner_slug``.  All storage endpoints require
+``IsAuthenticatedApp``, which guarantees ``request.auth`` is always a
+valid ``ApiKey`` before any view logic runs.
 """
 from __future__ import annotations
 
-from django.conf import settings
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django_q.tasks import async_task
@@ -59,21 +57,11 @@ from .utils import (
 def _resolve_owner(request) -> str:
     """Return the owner slug for the current request.
 
-    Priority:
-      1. API key auth  → owner_slug from the key's App (authoritative).
-      2. Legacy header → X-App-Owner (transition / dev convenience).
-      3. Default       → FILEFORGE_DEFAULT_OWNER setting.
+    Reads exclusively from ``request.auth.app.owner_slug``.  All storage
+    endpoints require ``IsAuthenticatedApp``, so ``request.auth`` is
+    guaranteed to be a valid ``ApiKey`` at this point.
     """
-    if isinstance(request.auth, ApiKey):
-        return request.auth.app.owner_slug
-
-    # Legacy / unauthenticated fallback (dev mode or migration period).
-    header = getattr(settings, "FILEFORGE_OWNER_HEADER", "X-App-Owner")
-    value = request.headers.get(header)
-    if value:
-        return value.strip()
-
-    return getattr(settings, "FILEFORGE_DEFAULT_OWNER", "default")
+    return request.auth.app.owner_slug
 
 
 def _provider_error_response(exc: Exception) -> Response:

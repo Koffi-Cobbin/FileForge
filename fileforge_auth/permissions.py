@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from rest_framework.permissions import BasePermission
 
-from .models import ApiKey
+from .models import ApiKey, DeveloperUser
 
 
 class IsAuthenticatedApp(BasePermission):
@@ -43,9 +43,9 @@ class IsAuthenticatedDeveloper(BasePermission):
 
     def has_permission(self, request, view):
         return (
-            request.user is not None
+            isinstance(request.user, DeveloperUser)
             and request.user.is_authenticated
-            and not isinstance(request.auth, ApiKey)  # JWT, not an API key
+            and not isinstance(request.auth, ApiKey)
         )
 
 
