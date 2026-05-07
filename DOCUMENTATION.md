@@ -38,8 +38,9 @@ cryptographic API keys.
 
   App              A named integration registered by a DeveloperUser.
                    Holds an owner_slug that scopes all files and
-                   credentials to that integration. Replaces the old
-                   X-App-Owner honour-system header.
+                   credentials to that integration. Owner identity is
+                   derived exclusively from the authenticated API key —
+                   there is no header-based fallback.
 
   ApiKey           A hashed secret (prefix ffk\_) bound to an App.
                    External servers include it as a Bearer token to
@@ -270,16 +271,15 @@ in a .env file. python-dotenv loads them automatically on startup.
   ---------------------------------------------------------------------------------------
   **Variable**                      **Default**              **Description**
   --------------------------------- ------------------------ ----------------------------
-  SESSION_SECRET                    (insecure dev key)       Django SECRET_KEY. Always
-                                                             set a strong random value in
-                                                             production.
+  SECRET_KEY                        (insecure dev key)       Django SECRET_KEY. Must be
+                                                             set to a strong random value
+                                                             in production. The server
+                                                             will refuse to start with a
+                                                             RuntimeError if DJANGO_DEBUG
+                                                             is 0 and this variable is
+                                                             not set.
 
   DJANGO_DEBUG                      1                        Set to 0 in production.
-
-  FILEFORGE_DEFAULT_OWNER           default                  Owner value used when no API
-                                                             key is present and no
-                                                             X-App-Owner header is sent
-                                                             (legacy fallback only).
 
   FILEFORGE_MAX_UPLOAD_SIZE         104857600 (100 MB)       Hard limit on file size
                                                              accepted by POST
@@ -394,12 +394,12 @@ time.
 **4. Authentication & Ownership**
 
 +-----------------------------------------------------------------------+
-| **Changed in v2.0**                                                   |
+| **Changed in v2.0 / v2.1**                                           |
 |                                                                       |
-| The honour-system X-App-Owner header has been replaced by             |
-| cryptographic API keys. The header is still read as a fallback for    |
-| backward compatibility during a migration period, but new             |
-| integrations must use API keys.                                       |
+| The honour-system X-App-Owner header has been fully removed.          |
+| Owner identity is derived exclusively from the authenticated API      |
+| key's App owner_slug. There is no header-based fallback. All          |
+| requests to the storage API (/api/) must supply a valid API key.      |
 +-----------------------------------------------------------------------+
 
 **4.1 Developer Accounts (JWT)**
@@ -482,8 +482,10 @@ authenticated API key.
                                                  instance).
 
   IsAuthenticatedDeveloper   /auth/ management   Request authenticated by
-                             endpoints           JWTAuthentication (request.auth
-                                                 is a JWT token, not an ApiKey).
+                             endpoints           JWTAuthentication. Verifies
+                                                 request.user is a DeveloperUser
+                                                 instance and request.auth is not
+                                                 an ApiKey.
 
   IsAppOwner                 Object-level checks The ApiKey\'s App owner_slug
                                                  matches the object\'s owner
@@ -881,8 +883,8 @@ header:
 
   -----------------------------------------------------------------------
 
-The owner is resolved automatically from the API key\'s App. Do not send
-an X-App-Owner header --- it is ignored when a valid API key is present.
+The owner is resolved automatically from the API key\'s App. The
+X-App-Owner header is not supported and has no effect.
 
 **6.1 Health Check**
 
@@ -1710,6 +1712,8 @@ No views, serializers, or services need to change.
 | **New in v2.0**                                                       |
 |                                                                       |
 | Replaces the X-App-Owner string header with a proper database entity. |
+| As of v2.1, the X-App-Owner header is fully removed — owner identity  |
+| is always derived from the authenticated API key.                     |
 +-----------------------------------------------------------------------+
 
   ------------------------------------------------------------------------
@@ -1859,9 +1863,9 @@ No views, serializers, or services need to change.
   All API endpoints were         Storage API requires API key. Management
   unauthenticated (AllowAny).    API requires JWT.
 
-  X-App-Owner: default used when Missing API key returns 401/403. Legacy
-  no header sent.                header fallback still active during
-                                 transition.
+  X-App-Owner: default used when Missing API key returns 401/403. The
+  no header sent.                X-App-Owner header fallback has been
+                                 fully removed as of v2.1.
   -----------------------------------------------------------------------
 
 **10.2 Upgrade Steps**
@@ -1922,22 +1926,17 @@ to the correct App without any data transformation.
   -----------------------------------------------------------------------------------------
 
 44. Update all callers to use Authorization: Bearer ffk\_\... instead of
-    X-App-Owner.
+    X-App-Owner. The X-App-Owner header is no longer supported and is
+    ignored. Any caller not supplying a valid API key will receive a
+    401 response.
 
-45. Once all callers are migrated, the X-App-Owner fallback can be
-    disabled by removing the legacy branch from \_resolve_owner in
-    storage/views.py.
+**10.3 Owner Resolution**
 
-**10.3 Legacy Header Fallback**
-
-During migration, the X-App-Owner header still works for unauthenticated
-requests. Priority order in \_resolve_owner:
-
-46. API key present → owner_slug from ApiKey.app (authoritative).
-
-47. No API key, X-App-Owner header present → use header value (legacy).
-
-48. Neither present → FILEFORGE_DEFAULT_OWNER setting (\"default\").
+Owner identity is resolved exclusively from the authenticated API key.
+\_resolve_owner in storage/views.py simply returns
+request.auth.app.owner_slug. There is no header fallback and no
+default-owner path — every storage API request must carry a valid API
+key.
 
 **11. Error Handling**
 
@@ -2559,8 +2558,9 @@ is outside the web root and not accessible via MEDIA_URL or STATIC_URL.
   -----------------------------------------------------------------------------
   **Variable**                      **Purpose**
   --------------------------------- -------------------------------------------
-  SESSION_SECRET                    Django secret key --- always set in
-                                    production
+  SECRET_KEY                        Django secret key --- required in
+                                    production (server refuses to start
+                                    without it)
 
   JWT_ACCESS_MINUTES                Access token lifetime (default: 30)
 
