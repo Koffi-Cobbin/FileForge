@@ -1,46 +1,195 @@
-## FileForge (Django REST Framework)
+# FileForge
 
-A pluggable cloud storage bridge that lets external apps connect multiple
-cloud storage providers (Google Drive, Cloudinary) and route each file to a
-specific provider via a unified REST API.
-
-- **Location**: `fileforge/`
-- **Workflow**: `FileForge` (runs `./fileforge/run.sh`, port 5000)
-- **Stack**: Python 3.11, Django 5, Django REST Framework, Django-Q2 (ORM
-  broker — PythonAnywhere-compatible), SQLite
-- **Run**: `./fileforge/run.sh` (migrates, starts the Q cluster, then the
-  Django dev server)
-
-### Architecture
-
-| Layer | Path | Notes |
-| --- | --- | --- |
-| Provider interface | `storage/providers/base.py` | `BaseStorageProvider` — strict contract |
-| Provider registry | `storage/providers/registry.py` | Name → class, plugin-ready |
-| Built-in providers | `storage/providers/{google_drive,cloudinary_provider}.py` | |
-| Service layer | `storage/services/storage_manager.py` | Single entry point; views never call providers directly |
-| Async tasks | `storage/tasks/file_tasks.py` | `process_file_upload`, `cleanup_temp_files` |
-| Utilities | `storage/utils/{temp_storage,upload_strategy}.py` | Disk-only temp storage, hybrid threshold helper |
-| Models | `storage/models.py` | `File`, `StorageCredential` |
-| API | `storage/views.py`, `storage/urls.py` | DRF views mounted at `/api/` |
-
-### Endpoints (mounted at `/api/`)
-
-- `GET /health/` — liveness + registered providers
-- `GET /providers/` — registered providers and their capabilities
-- `GET /credentials/`, `POST /credentials/` — per-owner credential CRUD
-- `GET /credentials/{id}/`, `PATCH/PUT/DELETE` — credential detail
-- `POST /files/` — multipart hybrid upload (small files; spawns async task)
-- `GET /files/`, `GET /files/{id}/`, `PATCH /files/{id}/`, `DELETE /files/{id}/`
-- `POST /files/direct-upload/` — return signed URL + fields for large files
-- `POST /files/direct-upload/complete/` — finalize a direct upload
-
-The `X-App-Owner` header identifies the calling app; rows are scoped per
-owner. Without the header the owner defaults to `default`.
+> A pluggable cloud-storage bridge built with Django REST Framework. External apps register through cryptographic API keys and route file uploads to any registered provider (Google Drive, Cloudinary, or a custom adapter) via a unified REST API.
 
 ---
 
-### Sample Requests & Responses
+## Key Features
+
+| Feature | Description |
+|---|---|
+| **Two-surface auth** | JWT for developer management (Apps, API keys); API keys (`ffk_...`) for server-to-server storage calls |
+| **Pluggable providers** | Google Drive and Cloudinary built-in; add any backend by subclassing `BaseStorageProvider` |
+| **Async & sync uploads** | Queue small files for background upload (Django-Q2) or block and get the result in one round-trip |
+| **Direct upload** | FileForge issues a signed URL so large files go straight from the client to the provider — never touching your server |
+| **Range-aware streaming** | `GET /api/files/{id}/stream/` proxies files in 5 MB chunks and honours `Range` headers for audio/video seeking |
+| **Secret masking** | Credential API responses mask sensitive fields; PATCH uses a `"***"` sentinel so partial updates never wipe stored secrets |
+| **No Redis needed** | Django-Q2 uses the ORM as its broker — works out of the box with SQLite or Postgres |
+
+---
+
+## Quick Start
+
+```bash
+# 1. Clone and install dependencies
+git clone https://github.com/your-org/fileforge.git
+cd fileforge
+pip install -r requirements.txt
+
+# 2. Run migrations
+python manage.py migrate
+
+# 3. Start the service (migrates, starts Q2 worker, dev server on :5000)
+./run.sh
+
+# 4. Verify
+curl http://localhost:5000/api/health/
+```
+
+```json
+{ "status": "ok", "providers": ["cloudinary", "google_drive"] }
+```
+
+### First integration (4 steps)
+
+```bash
+# Register a developer account
+curl -X POST http://localhost:5000/auth/register/ \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"StrongPass1!","password_confirm":"StrongPass1!"}'
+
+# Get a JWT token
+TOKEN=$(curl -s -X POST http://localhost:5000/auth/token/ \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"StrongPass1!"}' | python -c "import sys,json; print(json.load(sys.stdin)['access'])")
+
+# Create an App and get its ID
+APP_ID=$(curl -s -X POST http://localhost:5000/auth/apps/ \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"My App"}' | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
+
+# Create an API key — save raw_key immediately, it is shown only once
+curl -X POST http://localhost:5000/auth/apps/$APP_ID/keys/ \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"production"}'
+```
+
+Use the returned `raw_key` (`ffk_...`) as `Authorization: Bearer <raw_key>` on all `/api/` storage calls.
+
+---
+
+## Project Structure
+
+```
+fileforge/
+├── fileforge/                  # Django project (settings, URLs, WSGI/ASGI)
+│   ├── settings.py
+│   ├── urls.py
+│   └── wsgi.py
+├── fileforge_auth/             # Management / control-plane app
+│   ├── models.py               # DeveloperUser, App, ApiKey
+│   ├── authentication.py       # ApiKeyAuthentication backend
+│   ├── permissions.py          # IsAuthenticatedApp, IsAuthenticatedDeveloper
+│   ├── serializers/            # Registration, profile, app, key serializers
+│   ├── views.py                # Register, me, apps, keys endpoints
+│   └── urls.py                 # Mounted at /auth/
+├── storage/                    # Storage / data-plane app
+│   ├── models.py               # File, StorageCredential
+│   ├── providers/
+│   │   ├── base.py             # BaseStorageProvider contract
+│   │   ├── registry.py         # Name → class mapping (plugin-ready)
+│   │   ├── google_drive.py     # Google Drive adapter
+│   │   └── cloudinary_provider.py
+│   ├── services/
+│   │   └── storage_manager.py  # Single orchestration entry point
+│   ├── tasks/
+│   │   └── file_tasks.py       # process_file_upload, cleanup_temp_files
+│   ├── utils/                  # Temp storage, upload-strategy helper
+│   ├── serializers.py
+│   ├── views.py                # DRF views mounted at /api/
+│   └── urls.py
+├── manage.py
+├── run.sh                      # Dev launcher: migrate → qcluster → runserver
+└── requirements.txt
+```
+
+---
+
+## Authentication
+
+FileForge exposes two independent API surfaces:
+
+| Surface | Base path | Auth method | Used by |
+|---|---|---|---|
+| Management API | `/auth/` | JWT (`Authorization: Bearer <access_token>`) | Developers — creating Apps, issuing API keys |
+| Storage API | `/api/` | API Key (`Authorization: Bearer ffk_...`) | Your backend servers — uploading and managing files |
+
+> **Important:** Never expose API keys to browsers or end users. All `/api/` calls should be made server-side.
+
+### Getting a JWT token (management)
+
+```http
+POST /auth/token/ HTTP/1.1
+Content-Type: application/json
+
+{"email": "you@example.com", "password": "..."}
+```
+
+### Using an API key (storage)
+
+```http
+GET /api/files/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+```
+
+---
+
+## Architecture
+
+| Layer | Path | Notes |
+|---|---|---|
+| Auth models | `fileforge_auth/models.py` | `DeveloperUser`, `App`, `ApiKey` — identity and ownership |
+| Auth backend | `fileforge_auth/authentication.py` | Validates `Bearer ffk_...` tokens |
+| Permissions | `fileforge_auth/permissions.py` | `IsAuthenticatedApp` (API key), `IsAuthenticatedDeveloper` (JWT + `DeveloperUser` instance check) |
+| Auth views | `fileforge_auth/views.py` | Register, token, me, app CRUD, key management |
+| Provider interface | `storage/providers/base.py` | `BaseStorageProvider` — strict contract all providers must satisfy |
+| Provider registry | `storage/providers/registry.py` | Name → class mapping; plugin-ready |
+| Built-in providers | `storage/providers/` | Google Drive (OAuth2 + service account) and Cloudinary |
+| Service layer | `storage/services/storage_manager.py` | Single entry point; views never call providers directly |
+| Async tasks | `storage/tasks/file_tasks.py` | `process_file_upload`, `cleanup_temp_files` |
+| Utilities | `storage/utils/` | Disk temp storage; upload-strategy threshold helper |
+| Storage models | `storage/models.py` | `File`, `StorageCredential` |
+| Storage API | `storage/views.py`, `storage/urls.py` | DRF views mounted at `/api/` — require API key auth |
+
+---
+
+## Endpoint Overview
+
+### Management API (`/auth/`) — JWT required
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/auth/register/` | Create developer account (public) |
+| `POST` | `/auth/token/` | Obtain JWT pair (public) |
+| `POST` | `/auth/token/refresh/` | Refresh JWT pair (public) |
+| `GET/PATCH` | `/auth/me/` | Developer profile |
+| `POST` | `/auth/me/change-password/` | Change password |
+| `GET/POST` | `/auth/apps/` | List / create Apps |
+| `GET/PATCH/DELETE` | `/auth/apps/{id}/` | App detail |
+| `GET/POST` | `/auth/apps/{id}/keys/` | List / create API keys |
+| `POST` | `/auth/apps/{id}/keys/{key_id}/revoke/` | Revoke an API key |
+| `GET/POST` | `/auth/apps/{id}/providers/` | List / upsert provider credentials via JWT |
+| `GET/PATCH/DELETE` | `/auth/apps/{id}/providers/{provider}/` | Provider credential detail |
+
+### Storage API (`/api/`) — API key required
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/health/` | Liveness probe (public) |
+| `GET` | `/api/providers/` | Registered providers and capabilities |
+| `GET/POST` | `/api/credentials/` | List / upsert per-app credentials |
+| `GET/PATCH/DELETE` | `/api/credentials/{id}/` | Credential detail |
+| `GET/POST` | `/api/files/` | List files / upload (async or sync mode) |
+| `GET/PATCH/DELETE` | `/api/files/{id}/` | File detail, rename, delete |
+| `GET` | `/api/files/{id}/stream/` | Stream file bytes (Range-aware) |
+| `POST` | `/api/files/direct-upload/` | Initiate direct upload (returns signed URL) |
+| `POST` | `/api/files/direct-upload/complete/` | Finalize direct upload |
+
+---
+
+## Sample Requests & Responses
 
 #### `GET /` — Service description
 
@@ -54,6 +203,11 @@ Host: localhost:5000
   "service": "FileForge",
   "description": "Pluggable cloud storage bridge",
   "endpoints": {
+    "register": "/auth/register/",
+    "token_obtain": "/auth/token/",
+    "token_refresh": "/auth/token/refresh/",
+    "me": "/auth/me/",
+    "apps": "/auth/apps/",
     "files_list_create": "/api/files/",
     "file_detail": "/api/files/{id}/",
     "direct_upload_init": "/api/files/direct-upload/",
@@ -75,10 +229,7 @@ Host: localhost:5000
 ```
 
 ```json
-{
-  "status": "ok",
-  "providers": ["cloudinary", "google_drive"]
-}
+{ "status": "ok", "providers": ["cloudinary", "google_drive"] }
 ```
 
 ---
@@ -87,39 +238,32 @@ Host: localhost:5000
 
 ```http
 GET /api/providers/ HTTP/1.1
-Host: localhost:5000
+Authorization: Bearer ffk_xK3mAbc123...
 ```
 
 ```json
 {
   "providers": [
-    {
-      "name": "cloudinary",
-      "supports_direct_upload": true
-    },
-    {
-      "name": "google_drive",
-      "supports_direct_upload": true
-    }
+    { "name": "cloudinary", "supports_direct_upload": true, "supports_streaming": false },
+    { "name": "google_drive", "supports_direct_upload": true, "supports_streaming": true }
   ]
 }
 ```
 
 ---
 
-#### `GET /api/credentials/` — List credentials for an owner
+#### `GET /api/credentials/` — List credentials
 
 ```http
 GET /api/credentials/ HTTP/1.1
-Host: localhost:5000
-X-App-Owner: my-app
+Authorization: Bearer ffk_xK3mAbc123...
 ```
 
 ```json
 [
   {
     "id": 1,
-    "owner": "my-app",
+    "owner": "app_xk3m9pq7rz1c",
     "provider": "cloudinary",
     "credentials": {
       "cloud_name": "my-cloud",
@@ -139,9 +283,8 @@ X-App-Owner: my-app
 
 ```http
 POST /api/credentials/ HTTP/1.1
-Host: localhost:5000
+Authorization: Bearer ffk_xK3mAbc123...
 Content-Type: application/json
-X-App-Owner: my-app
 
 {
   "provider": "cloudinary",
@@ -159,12 +302,12 @@ HTTP/1.1 201 Created
 
 {
   "id": 1,
-  "owner": "my-app",
+  "owner": "app_xk3m9pq7rz1c",
   "provider": "cloudinary",
   "credentials": {
     "cloud_name": "my-cloud",
     "api_key": "123456789012345",
-    "api_secret": "my-api-secret"
+    "api_secret": "••••••••••••••••••••••••"
   },
   "is_default": true,
   "created_at": "2026-04-01T10:00:00Z",
@@ -172,130 +315,18 @@ HTTP/1.1 201 Created
 }
 ```
 
----
-
-#### `GET /api/credentials/{id}/` — Retrieve a credential
-
-```http
-GET /api/credentials/1/ HTTP/1.1
-Host: localhost:5000
-X-App-Owner: my-app
-```
-
-```json
-{
-  "id": 1,
-  "owner": "my-app",
-  "provider": "cloudinary",
-  "credentials": {
-    "cloud_name": "my-cloud",
-    "api_key": "123456789012345",
-    "api_secret": "my-api-secret"
-  },
-  "is_default": true,
-  "created_at": "2026-04-01T10:00:00Z",
-  "updated_at": "2026-04-01T10:00:00Z"
-}
-```
+> Sensitive credential fields are masked in all responses. Send `"***"` for any field you want to leave unchanged on PATCH.
 
 ---
 
-#### `PATCH /api/credentials/{id}/` — Update a credential
+#### `POST /api/files/` — Upload a file
 
-```http
-PATCH /api/credentials/1/ HTTP/1.1
-Host: localhost:5000
-Content-Type: application/json
-X-App-Owner: my-app
-
-{
-  "credentials": {
-    "cloud_name": "my-cloud",
-    "api_key": "999999999999999",
-    "api_secret": "new-api-secret"
-  }
-}
-```
-
-```json
-{
-  "id": 1,
-  "owner": "my-app",
-  "provider": "cloudinary",
-  "credentials": {
-    "cloud_name": "my-cloud",
-    "api_key": "999999999999999",
-    "api_secret": "new-api-secret"
-  },
-  "is_default": true,
-  "created_at": "2026-04-01T10:00:00Z",
-  "updated_at": "2026-04-27T08:30:00Z"
-}
-```
-
----
-
-#### `DELETE /api/credentials/{id}/` — Delete a credential
-
-```http
-DELETE /api/credentials/1/ HTTP/1.1
-Host: localhost:5000
-X-App-Owner: my-app
-```
-
-```
-HTTP/1.1 204 No Content
-```
-
----
-
-#### `GET /api/files/` — List files for an owner
-
-```http
-GET /api/files/?provider=cloudinary HTTP/1.1
-Host: localhost:5000
-X-App-Owner: my-app
-```
-
-```json
-[
-  {
-    "id": 42,
-    "name": "profile-photo.jpg",
-    "size": 204800,
-    "content_type": "image/jpeg",
-    "provider": "cloudinary",
-    "provider_file_id": "profile-photo",
-    "url": "https://res.cloudinary.com/my-cloud/image/upload/profile-photo.jpg",
-    "status": "completed",
-    "error_message": "",
-    "owner": "my-app",
-    "metadata": {
-      "resource_type": "image",
-      "format": "jpg",
-      "bytes": 204800,
-      "version": 1711920000
-    },
-    "upload_strategy": "async_backend",
-    "created_at": "2026-04-10T12:00:00Z",
-    "updated_at": "2026-04-10T12:00:05Z"
-  }
-]
-```
-
----
-
-#### `POST /api/files/` — Upload a file (multipart, ≤ sync threshold)
-
-Files at or below the provider's sync threshold (default 5 MB) are streamed
-to disk and handed off to a background worker. The response is returned
-immediately with `status: "pending"`.
+Files at or below the provider's sync threshold (default 5 MB) can use `mode: "async"` (default — returns 202 immediately, poll for result) or `mode: "sync"` (blocks until the upload completes, returns 200).
 
 ```http
 POST /api/files/ HTTP/1.1
-Host: localhost:5000
+Authorization: Bearer ffk_xK3mAbc123...
 Content-Type: multipart/form-data; boundary=----Boundary
-X-App-Owner: my-app
 
 ------Boundary
 Content-Disposition: form-data; name="file"; filename="report.pdf"
@@ -306,10 +337,6 @@ Content-Type: application/pdf
 Content-Disposition: form-data; name="provider"
 
 cloudinary
-------Boundary
-Content-Disposition: form-data; name="name"
-
-q1-report.pdf
 ------Boundary--
 ```
 
@@ -318,44 +345,27 @@ HTTP/1.1 202 Accepted
 
 {
   "id": 43,
-  "name": "q1-report.pdf",
+  "name": "report.pdf",
   "size": 512000,
   "content_type": "application/pdf",
   "provider": "cloudinary",
   "provider_file_id": null,
   "url": null,
   "status": "pending",
-  "error_message": "",
-  "owner": "my-app",
-  "metadata": {},
-  "upload_strategy": "async_backend",
+  "owner": "app_xk3m9pq7rz1c",
+  "upload_strategy": "async",
   "created_at": "2026-04-27T09:00:00Z",
   "updated_at": "2026-04-27T09:00:00Z"
 }
 ```
 
-Poll `GET /api/files/43/` until `status` becomes `"completed"` or `"failed"`.
+Poll `GET /api/files/43/` until `status` is `"completed"` or `"failed"`.
 
-**Error — file exceeds hard upload limit (100 MB):**
-
-```json
-HTTP/1.1 413 Request Entity Too Large
-
-{
-  "detail": "File exceeds maximum upload size of 104857600 bytes."
-}
-```
-
-**Error — file exceeds provider sync threshold (use direct upload instead):**
+**Errors:**
 
 ```json
-HTTP/1.1 413 Request Entity Too Large
-
-{
-  "detail": "File is too large for sync upload on this provider; use POST /files/direct-upload/ instead.",
-  "provider": "cloudinary",
-  "size": 12582912
-}
+HTTP/1.1 413  { "detail": "File exceeds maximum upload size of 104857600 bytes." }
+HTTP/1.1 413  { "detail": "File is too large for sync upload on this provider; use POST /api/files/direct-upload/ instead.", "provider": "cloudinary", "size": 12582912 }
 ```
 
 ---
@@ -364,29 +374,20 @@ HTTP/1.1 413 Request Entity Too Large
 
 ```http
 GET /api/files/43/ HTTP/1.1
-Host: localhost:5000
-X-App-Owner: my-app
+Authorization: Bearer ffk_xK3mAbc123...
 ```
 
 ```json
 {
   "id": 43,
-  "name": "q1-report.pdf",
+  "name": "report.pdf",
   "size": 512000,
-  "content_type": "application/pdf",
-  "provider": "cloudinary",
-  "provider_file_id": "q1-report",
-  "url": "https://res.cloudinary.com/my-cloud/raw/upload/q1-report.pdf",
   "status": "completed",
-  "error_message": "",
-  "owner": "my-app",
-  "metadata": {
-    "resource_type": "raw",
-    "format": "pdf",
-    "bytes": 512000,
-    "version": 1745744400
-  },
-  "upload_strategy": "async_backend",
+  "provider": "cloudinary",
+  "provider_file_id": "report",
+  "url": "https://res.cloudinary.com/my-cloud/raw/upload/report.pdf",
+  "owner": "app_xk3m9pq7rz1c",
+  "upload_strategy": "async",
   "created_at": "2026-04-27T09:00:00Z",
   "updated_at": "2026-04-27T09:00:06Z"
 }
@@ -398,50 +399,21 @@ X-App-Owner: my-app
 
 ```http
 PATCH /api/files/43/ HTTP/1.1
-Host: localhost:5000
+Authorization: Bearer ffk_xK3mAbc123...
 Content-Type: application/json
-X-App-Owner: my-app
 
-{
-  "name": "q1-report-final.pdf"
-}
-```
-
-```json
-{
-  "id": 43,
-  "name": "q1-report-final.pdf",
-  "size": 512000,
-  "content_type": "application/pdf",
-  "provider": "cloudinary",
-  "provider_file_id": "q1-report-final",
-  "url": "https://res.cloudinary.com/my-cloud/raw/upload/q1-report-final.pdf",
-  "status": "completed",
-  "error_message": "",
-  "owner": "my-app",
-  "metadata": {
-    "resource_type": "raw",
-    "format": "pdf",
-    "bytes": 512000,
-    "version": 1745744400
-  },
-  "upload_strategy": "async_backend",
-  "created_at": "2026-04-27T09:00:00Z",
-  "updated_at": "2026-04-27T09:15:00Z"
-}
+{ "name": "q1-report-final.pdf" }
 ```
 
 ---
 
 #### `DELETE /api/files/{id}/` — Delete a file
 
-Removes the record from FileForge and deletes the underlying object from the
-provider.
+Removes the record and deletes the underlying object from the provider.
 
 ```http
 DELETE /api/files/43/ HTTP/1.1
-Host: localhost:5000
-X-App-Owner: my-app
+Authorization: Bearer ffk_xK3mAbc123...
 ```
 
 ```
@@ -450,24 +422,35 @@ HTTP/1.1 204 No Content
 
 ---
 
+#### `GET /api/files/{id}/stream/` — Stream a file (Range-aware)
+
+```http
+GET /api/files/43/stream/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+Range: bytes=0-1048575
+```
+
+```
+HTTP/1.1 206 Partial Content
+Content-Type: audio/mpeg
+Content-Range: bytes 0-1048575/8388608
+Accept-Ranges: bytes
+```
+
+Only providers with `supports_streaming: true` (e.g. Google Drive) use native chunked streaming. Others load the full file via `download()`.
+
+---
+
 #### `POST /api/files/direct-upload/` — Initiate a direct upload
 
-Use this flow for files that exceed the provider's sync threshold. FileForge
-returns a pre-signed URL; the client uploads directly to the provider without
-the bytes passing through FileForge.
+Use for files above the provider's sync threshold. The file bytes never pass through FileForge.
 
 ```http
 POST /api/files/direct-upload/ HTTP/1.1
-Host: localhost:5000
+Authorization: Bearer ffk_xK3mAbc123...
 Content-Type: application/json
-X-App-Owner: my-app
 
-{
-  "name": "large-video.mp4",
-  "provider": "cloudinary",
-  "size": 52428800,
-  "content_type": "video/mp4"
-}
+{ "name": "large-video.mp4", "provider": "cloudinary", "size": 52428800, "content_type": "video/mp4" }
 ```
 
 ```json
@@ -477,135 +460,120 @@ HTTP/1.1 201 Created
   "file_id": 44,
   "upload_url": "https://api.cloudinary.com/v1_1/my-cloud/video/upload",
   "method": "POST",
-  "fields": {
-    "timestamp": "1745744400",
-    "public_id": "large-video",
-    "overwrite": "true",
-    "unique_filename": "false",
-    "use_filename": "false",
-    "api_key": "123456789012345",
-    "signature": "abc123def456..."
-  },
+  "fields": { "timestamp": "...", "public_id": "large-video", "api_key": "...", "signature": "..." },
   "headers": {},
   "expires_in": null,
-  "provider_ref": {
-    "public_id": "large-video",
-    "resource_type": "video",
-    "folder": null
-  }
+  "provider_ref": { "public_id": "large-video", "resource_type": "video" }
 }
 ```
 
-The client then performs the actual upload directly against `upload_url` using
-the returned `method` and `fields`. For Cloudinary this is a multipart POST;
-for Google Drive it is a `PUT` to the resumable session URL.
-
-**Google Drive example response:**
-
-```json
-HTTP/1.1 201 Created
-
-{
-  "file_id": 45,
-  "upload_url": "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=xyz...",
-  "method": "PUT",
-  "fields": {},
-  "headers": {
-    "Content-Type": "video/mp4"
-  },
-  "expires_in": null,
-  "provider_ref": {
-    "path": "large-video.mp4"
-  }
-}
-```
+Upload directly to `upload_url` using the returned `method` and `fields`, then call `/complete/`.
 
 ---
 
 #### `POST /api/files/direct-upload/complete/` — Finalize a direct upload
 
-After the client has successfully uploaded the file to the provider, call
-this endpoint to record the result and mark the `File` as completed.
-
 ```http
 POST /api/files/direct-upload/complete/ HTTP/1.1
-Host: localhost:5000
+Authorization: Bearer ffk_xK3mAbc123...
 Content-Type: application/json
-X-App-Owner: my-app
 
 {
   "file_id": 44,
   "provider_file_id": "large-video",
   "url": "https://res.cloudinary.com/my-cloud/video/upload/large-video.mp4",
-  "provider_response": {
-    "public_id": "large-video",
-    "secure_url": "https://res.cloudinary.com/my-cloud/video/upload/large-video.mp4",
-    "resource_type": "video",
-    "format": "mp4",
-    "bytes": 52428800,
-    "version": 1745744500
-  }
+  "provider_response": { "public_id": "large-video", "resource_type": "video", "bytes": 52428800 }
 }
 ```
 
 ```json
 HTTP/1.1 200 OK
 
-{
-  "id": 44,
-  "name": "large-video.mp4",
-  "size": 52428800,
-  "content_type": "video/mp4",
-  "provider": "cloudinary",
-  "provider_file_id": "large-video",
-  "url": "https://res.cloudinary.com/my-cloud/video/upload/large-video.mp4",
-  "status": "completed",
-  "error_message": "",
-  "owner": "my-app",
-  "metadata": {
-    "resource_type": "video",
-    "format": "mp4",
-    "bytes": 52428800,
-    "version": 1745744500,
-    "provider_ref": {
-      "public_id": "large-video",
-      "resource_type": "video",
-      "folder": null
-    }
-  },
-  "upload_strategy": "direct",
-  "created_at": "2026-04-27T09:30:00Z",
-  "updated_at": "2026-04-27T09:30:45Z"
-}
-```
-
-**Error — provider finalization failed:**
-
-```json
-HTTP/1.1 502 Bad Gateway
-
-{
-  "detail": "Cloudinary finalize requires `public_id`."
-}
+{ "id": 44, "status": "completed", "url": "https://res.cloudinary.com/my-cloud/video/upload/large-video.mp4", ... }
 ```
 
 ---
 
-### Adding a new provider
+## Adding a Custom Provider
 
-1. Create `storage/providers/<name>.py` subclassing `BaseStorageProvider`.
-2. Register it in `storage/providers/registry.py::register_default_providers`.
+1. Create `storage/providers/<name>.py` subclassing `BaseStorageProvider`:
+
+```python
+from .base import BaseStorageProvider, UploadResult
+
+class MyProvider(BaseStorageProvider):
+    name = "my_provider"
+    supports_direct_upload = False
+    supports_streaming = False
+
+    def upload(self, file, path, *, content_type=None, size=None, **kwargs):
+        return UploadResult(provider_file_id="...", url="...")
+
+    def download(self, file_id, **kwargs): ...
+    def delete(self, file_id, **kwargs): ...
+    def update(self, file_id, **kwargs): ...
+    def get_url(self, file_id, **kwargs): ...
+```
+
+2. Register it in `storage/providers/registry.py` inside `register_default_providers()`.
 
 No views, serializers, or services need to change.
 
-### Configuration (env vars)
+---
 
-- `FILEFORGE_DEFAULT_MAX_SYNC_SIZE` (default 5 MB)
-- `FILEFORGE_GOOGLE_DRIVE_MAX_SYNC_SIZE`, `FILEFORGE_CLOUDINARY_MAX_SYNC_SIZE`
-- `FILEFORGE_MAX_UPLOAD_SIZE` (hard limit, default 100 MB)
-- `GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_SERVICE_ACCOUNT_FILE`,
-  `GOOGLE_DRIVE_FOLDER_ID`
-- `CLOUDINARY_URL`, or `CLOUDINARY_CLOUD_NAME` + `CLOUDINARY_API_KEY` +
-  `CLOUDINARY_API_SECRET`
-- Per-owner overrides live in the `StorageCredential` model and win over env
-  defaults.
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `SECRET_KEY` | *(insecure dev key)* | Django secret key. **Required in production** — server refuses to start with `RuntimeError` if `DJANGO_DEBUG=0` and this is not set. |
+| `DJANGO_DEBUG` | `1` | Set to `0` in production. |
+| `FILEFORGE_MAX_UPLOAD_SIZE` | `104857600` (100 MB) | Hard limit on accepted file size. |
+| `FILEFORGE_DEFAULT_MAX_SYNC_SIZE` | `5242880` (5 MB) | Files larger than this are redirected to the direct-upload flow. |
+| `FILEFORGE_GOOGLE_DRIVE_MAX_SYNC_SIZE` | `5242880` (5 MB) | Per-provider sync threshold override. |
+| `FILEFORGE_CLOUDINARY_MAX_SYNC_SIZE` | `10485760` (10 MB) | Per-provider sync threshold override. |
+| `FILEFORGE_TEMP_DIR` | `{BASE_DIR}/tmp_uploads` | Buffer directory for incoming files. Created on first startup. |
+| `FILEFORGE_Q_WORKERS` | `2` | Django-Q2 background worker threads. |
+| `FILEFORGE_Q_SYNC` | `0` | Set to `1` to run background tasks synchronously (useful in tests). |
+| `JWT_ACCESS_MINUTES` | `30` | JWT access token lifetime. |
+| `JWT_REFRESH_DAYS` | `7` | JWT refresh token lifetime (rotation enabled). |
+
+**Google Drive** (pick one auth mode):
+
+| Variable | Mode |
+|---|---|
+| `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` + `GOOGLE_REFRESH_TOKEN` | OAuth2 (personal Drive) |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_SERVICE_ACCOUNT_FILE` | Service account (Workspace / shared drives) |
+| `GOOGLE_DRIVE_FOLDER_ID` | Both — optional parent folder |
+
+**Cloudinary** — pick one:
+
+```bash
+CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
+# or individually:
+CLOUDINARY_CLOUD_NAME=...  CLOUDINARY_API_KEY=...  CLOUDINARY_API_SECRET=...
+```
+
+Per-owner credential overrides stored via `POST /api/credentials/` always win over environment defaults.
+
+---
+
+## Production Deployment
+
+```bash
+python manage.py migrate --noinput
+python manage.py qcluster &
+exec gunicorn --bind 0.0.0.0:5000 --workers 2 fileforge.wsgi:application
+```
+
+Set `DJANGO_DEBUG=0` and a strong `SECRET_KEY` before deploying. The server will refuse to start if `SECRET_KEY` is the insecure default when `DEBUG` is off.
+
+---
+
+## Contributing
+
+1. Fork the repository and create a feature branch.
+2. Follow the existing code style — DRF views with explicit `authentication_classes` and `permission_classes` on every view.
+3. Add or update tests in `fileforge_auth/tests.py` / `storage/tests.py`.
+4. Open a pull request describing what changed and why.
+
+See [DOCUMENTATION.md](./DOCUMENTATION.md) for the full API reference, provider guide, and architecture details.
