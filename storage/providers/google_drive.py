@@ -44,6 +44,7 @@ class GoogleDriveProvider(BaseStorageProvider):
     name = "google_drive"
     supports_direct_upload = True
     supports_streaming = True
+    supports_folders = True
 
     def __init__(self, credentials: Mapping[str, Any] | None = None) -> None:
         super().__init__(credentials)
@@ -210,6 +211,7 @@ class GoogleDriveProvider(BaseStorageProvider):
         *,
         content_type: str | None = None,
         size: int | None = None,
+        folder: str | None = None,
         **kwargs: Any,
     ) -> UploadResult:
         """Upload *file* using a resumable chunked session (5 MB chunks).
@@ -228,9 +230,24 @@ class GoogleDriveProvider(BaseStorageProvider):
             file.seek(0)
 
         body: dict[str, Any] = {"name": path}
-        folder_id = self._folder_id()
-        if folder_id:
-            body["parents"] = [folder_id]
+        
+        # Use folder parameter if provided, otherwise fall back to credential-level folder_id
+        if folder:
+            # For Google Drive, folder could be a folder ID or path
+            # If it looks like a folder ID (no slashes), use it directly
+            if "/" not in folder:
+                body["parents"] = [folder]
+            else:
+                # It's a path, try to find or create the folder
+                parent_id = self._folder_id() or "root"
+                for part in folder.split("/"):
+                    if part:
+                        parent_id = self.find_or_create_folder(part, parent_id)
+                body["parents"] = [parent_id]
+        else:
+            folder_id = self._folder_id()
+            if folder_id:
+                body["parents"] = [folder_id]
 
         media = MediaIoBaseUpload(
             file,
@@ -254,7 +271,7 @@ class GoogleDriveProvider(BaseStorageProvider):
 
         logger.info(
             "Google Drive: uploaded '%s' (file_id=%s, folder=%s)",
-            path, response["id"], folder_id,
+            path, response["id"], folder,
         )
         return UploadResult(
             provider_file_id=response["id"],
@@ -415,6 +432,7 @@ class GoogleDriveProvider(BaseStorageProvider):
         *,
         content_type: str | None = None,
         size: int | None = None,
+        folder: str | None = None,
         **kwargs: Any,
     ) -> DirectUploadTicket:
         """Create a Drive resumable upload session and return its session URL.
@@ -437,9 +455,24 @@ class GoogleDriveProvider(BaseStorageProvider):
             headers["X-Upload-Content-Length"] = str(size)
 
         body: dict[str, Any] = {"name": path}
-        folder_id = self._folder_id()
-        if folder_id:
-            body["parents"] = [folder_id]
+        
+        # Use folder parameter if provided, otherwise fall back to credential-level folder_id
+        if folder:
+            # For Google Drive, folder could be a folder ID or path
+            # If it looks like a folder ID (no slashes), use it directly
+            if "/" not in folder:
+                body["parents"] = [folder]
+            else:
+                # It's a path, try to find or create the folder
+                parent_id = self._folder_id() or "root"
+                for part in folder.split("/"):
+                    if part:
+                        parent_id = self.find_or_create_folder(part, parent_id)
+                body["parents"] = [parent_id]
+        else:
+            folder_id = self._folder_id()
+            if folder_id:
+                body["parents"] = [folder_id]
 
         resp = req_lib.post(
             "https://www.googleapis.com/upload/drive/v3/files"

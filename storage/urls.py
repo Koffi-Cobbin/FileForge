@@ -4,11 +4,16 @@ from __future__ import annotations
 from django.urls import path
 
 from .views import (
+    CollectionAssetsView,
+    CollectionDetailView,
+    CollectionListCreateView,
     DirectUploadCompleteView,
     DirectUploadInitView,
     FileDetailView,
     FileListCreateView,
     FileStreamView,
+    FolderDetailView,
+    FolderListCreateView,
     HealthView,
     ProviderListView,
     StorageCredentialDetailView,
@@ -41,4 +46,27 @@ urlpatterns = [
     ),
     path("files/<int:pk>/", FileDetailView.as_view(), name="file-detail"),
     path("files/<int:pk>/stream/", FileStreamView.as_view(), name="file-stream"),
+    # Folder operations
+    path("folders/", FolderListCreateView.as_view(), name="folder-list-create"),
+    path(
+        "folders/<path:path>/",
+        FolderDetailView.as_view(),
+        name="folder-detail",
+    ),
+    # Collection operations
+    path(
+        "collections/",
+        CollectionListCreateView.as_view(),
+        name="collection-list-create",
+    ),
+    path(
+        "collections/<str:collection_id>/",
+        CollectionDetailView.as_view(),
+        name="collection-detail",
+    ),
+    path(
+        "collections/<str:collection_id>/assets/",
+        CollectionAssetsView.as_view(),
+        name="collection-assets",
+    ),
 ]

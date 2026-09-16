@@ -62,6 +62,8 @@ class CloudinaryProvider(BaseStorageProvider):
 
     name = "cloudinary"
     supports_direct_upload = True
+    supports_folders = True
+    supports_collections = True
 
     def __init__(self, credentials: Mapping[str, Any] | None = None) -> None:
         super().__init__(credentials)
@@ -152,6 +154,7 @@ class CloudinaryProvider(BaseStorageProvider):
         *,
         content_type: str | None = None,
         size: int | None = None,
+        folder: str | None = None,
         **kwargs: Any,
     ) -> UploadResult:
         self._ensure_credentials()
@@ -165,9 +168,11 @@ class CloudinaryProvider(BaseStorageProvider):
             "unique_filename": "false",
             "use_filename": "false",
         }
-        folder = self._folder()
-        if folder:
-            params["folder"] = folder
+        
+        # Use folder parameter if provided, otherwise fall back to credential-level folder
+        effective_folder = folder or self._folder()
+        if effective_folder:
+            params["folder"] = effective_folder
 
         signature = self._sign(params)
 
@@ -312,6 +317,7 @@ class CloudinaryProvider(BaseStorageProvider):
         *,
         content_type: str | None = None,
         size: int | None = None,
+        folder: str | None = None,
         **kwargs: Any,
     ) -> DirectUploadTicket:
         """Return a signed POST endpoint and form fields for direct upload."""
@@ -326,9 +332,11 @@ class CloudinaryProvider(BaseStorageProvider):
             "unique_filename": "false",
             "use_filename": "false",
         }
-        folder = self._folder()
-        if folder:
-            params["folder"] = folder
+        
+        # Use folder parameter if provided, otherwise fall back to credential-level folder
+        effective_folder = folder or self._folder()
+        if effective_folder:
+            params["folder"] = effective_folder
 
         signature = self._sign(params)
         fields = {
@@ -344,7 +352,7 @@ class CloudinaryProvider(BaseStorageProvider):
             provider_ref={
                 "public_id": path,
                 "resource_type": resource_type,
-                "folder": folder,
+                "folder": effective_folder,
             },
         )
 
@@ -373,3 +381,181 @@ class CloudinaryProvider(BaseStorageProvider):
                 "version": data.get("version"),
             },
         )
+
+    # ------------------------------------------------------------------
+    # Admin API helper
+    # ------------------------------------------------------------------
+
+    def _admin_request(
+        self,
+        method: str,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Make a signed request to the Cloudinary Admin API.
+
+        The Admin API uses basic authentication with the API key and secret.
+        """
+        self._ensure_credentials()
+        url = f"https://api.cloudinary.com/v1_1/{self._cloud_name}/{endpoint}"
+
+        http = self._get_http()
+        try:
+            response = http.request(
+                method,
+                url,
+                fields=params or {},
+                auth=(self._api_key, self._api_secret),
+            )
+        except Exception as exc:
+            raise ProviderError(f"Cloudinary admin API request failed: {exc}") from exc
+
+        if response.status >= 400:
+            raise ProviderError(
+                f"Cloudinary admin API returned {response.status}: "
+                f"{response.data.decode(errors='replace')}"
+            )
+
+        return json.loads(response.data)
+
+    # ------------------------------------------------------------------
+    # Folder operations
+    # ------------------------------------------------------------------
+
+    def list_folders(self, path: str = "", **kwargs: Any) -> list[dict[str, Any]]:
+        """List folders at the given path using Cloudinary's folders API.
+
+        Args:
+            path: Parent folder path (e.g., "products/shoes"). Empty string
+                  lists root folders.
+
+        Returns:
+            List of folder dicts with ``name``, ``path``, ``created_at``,
+            and ``updated_at`` keys.
+        """
+        endpoint = f"folders/{path}" if path else "folders"
+        data = self._admin_request("GET", endpoint)
+        return data.get("folders", [])
+
+    def create_folder(self, path: str, **kwargs: Any) -> dict[str, Any]:
+        """Create a folder at the given path.
+
+        Args:
+            path: Folder path to create (e.g., "products/shoes/nike").
+
+        Returns:
+            Folder dict with ``name``, ``path``, ``created_at``, and
+            ``updated_at`` keys.
+        """
+        data = self._admin_request("POST", f"folders/{path}")
+        return {
+            "name": data.get("name", path.split("/")[-1]),
+            "path": data.get("path", path),
+            "created_at": data.get("created_at"),
+            "updated_at": data.get("updated_at"),
+        }
+
+    def delete_folder(self, path: str, **kwargs: Any) -> None:
+        """Delete a folder at the given path.
+
+        Note: Cloudinary only allows deleting empty folders. If the folder
+        contains assets, the request will fail.
+
+        Args:
+            path: Folder path to delete (e.g., "products/shoes/nike").
+        """
+        self._admin_request("DELETE", f"folders/{path}")
+
+    # ------------------------------------------------------------------
+    # Collection operations
+    # ------------------------------------------------------------------
+
+    def list_collections(self, **kwargs: Any) -> list[dict[str, Any]]:
+        """List all collections in the Cloudinary account.
+
+        Returns:
+            List of collection dicts with ``id``, ``name``, ``description``,
+            ``asset_count``, ``created_at``, and ``updated_at`` keys.
+        """
+        data = self._admin_request("GET", "collections")
+        collections = data.get("collections", [])
+        return [
+            {
+                "id": str(c.get("id", "")),
+                "name": c.get("name", ""),
+                "description": c.get("description", ""),
+                "asset_count": c.get("resources_count", 0),
+                "created_at": c.get("created_at"),
+                "updated_at": c.get("updated_at"),
+            }
+            for c in collections
+        ]
+
+    def create_collection(self, name: str, **kwargs: Any) -> dict[str, Any]:
+        """Create a collection with the given name.
+
+        Args:
+            name: Collection name (e.g., "product-photos").
+
+        Returns:
+            Collection dict with ``id``, ``name``, ``description``,
+            ``asset_count``, ``created_at``, and ``updated_at`` keys.
+        """
+        params = {"name": name}
+        description = kwargs.get("description")
+        if description:
+            params["description"] = description
+
+        data = self._admin_request("POST", "collections", params)
+        return {
+            "id": str(data.get("id", "")),
+            "name": data.get("name", name),
+            "description": data.get("description", ""),
+            "asset_count": data.get("resources_count", 0),
+            "created_at": data.get("created_at"),
+            "updated_at": data.get("updated_at"),
+        }
+
+    def add_to_collection(
+        self, collection_id: str, file_ids: list[str], **kwargs: Any
+    ) -> dict[str, Any]:
+        """Add assets to a collection.
+
+        Args:
+            collection_id: The collection's numeric ID as a string.
+            file_ids: List of asset public IDs to add.
+
+        Returns:
+            Updated collection dict.
+        """
+        params = {"public_ids": file_ids}
+        data = self._admin_request(
+            "POST", f"collections/{collection_id}/assets", params
+        )
+        return {
+            "id": str(data.get("id", collection_id)),
+            "name": data.get("name", ""),
+            "asset_count": data.get("resources_count", 0),
+        }
+
+    def remove_from_collection(
+        self, collection_id: str, file_ids: list[str], **kwargs: Any
+    ) -> dict[str, Any]:
+        """Remove assets from a collection.
+
+        Args:
+            collection_id: The collection's numeric ID as a string.
+            file_ids: List of asset public IDs to remove.
+
+        Returns:
+            Updated collection dict.
+        """
+        params = {"public_ids": file_ids}
+        data = self._admin_request(
+            "DELETE", f"collections/{collection_id}/assets", params
+        )
+        return {
+            "id": str(data.get("id", collection_id)),
+            "name": data.get("name", ""),
+            "asset_count": data.get("resources_count", 0),
+        }

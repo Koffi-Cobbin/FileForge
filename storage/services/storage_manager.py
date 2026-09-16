@@ -77,6 +77,8 @@ class StorageManager:
                 "name": name,
                 "supports_direct_upload": cls.supports_direct_upload,
                 "supports_streaming": cls.supports_streaming,
+                "supports_folders": cls.supports_folders,
+                "supports_collections": cls.supports_collections,
             }
             for name, cls in sorted(registry.items())
         ]
@@ -193,4 +195,114 @@ class StorageManager:
         """
         return _build_provider(provider, owner).stream(
             file_id, start=start, end=end, **kwargs
+        )
+
+    # ------------------------------------------------------------------
+    # Folder operations
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def list_folders(
+        provider: str,
+        path: str = "",
+        *,
+        owner: str | None = None,
+        **kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        """List folders at the given path.
+
+        Delegates to the provider's ``list_folders()`` method. Providers
+        that support folders should set ``supports_folders = True``.
+        """
+        return _build_provider(provider, owner).list_folders(path, **kwargs)
+
+    @staticmethod
+    def create_folder(
+        provider: str,
+        path: str,
+        *,
+        owner: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Create a folder at the given path.
+
+        Returns a dictionary with folder metadata.
+        """
+        return _build_provider(provider, owner).create_folder(path, **kwargs)
+
+    @staticmethod
+    def delete_folder(
+        provider: str,
+        path: str,
+        *,
+        owner: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Delete a folder at the given path."""
+        _build_provider(provider, owner).delete_folder(path, **kwargs)
+
+    # ------------------------------------------------------------------
+    # Collection operations
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def list_collections(
+        provider: str,
+        *,
+        owner: str | None = None,
+        **kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        """List all collections.
+
+        Delegates to the provider's ``list_collections()`` method. Providers
+        that support collections should set ``supports_collections = True``.
+        """
+        return _build_provider(provider, owner).list_collections(**kwargs)
+
+    @staticmethod
+    def create_collection(
+        provider: str,
+        name: str,
+        *,
+        owner: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Create a collection with the given name.
+
+        Returns a dictionary with collection metadata.
+        """
+        return _build_provider(provider, owner).create_collection(name, **kwargs)
+
+    @staticmethod
+    def add_to_collection(
+        provider: str,
+        collection_id: str,
+        file_ids: list[str],
+        *,
+        owner: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Add files to a collection.
+
+        Returns updated collection metadata.
+        """
+        return _build_provider(provider, owner).add_to_collection(
+            collection_id, file_ids, **kwargs
+        )
+
+    @staticmethod
+    def remove_from_collection(
+        provider: str,
+        collection_id: str,
+        file_ids: list[str],
+        *,
+        owner: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Remove files from a collection.
+
+        Returns updated collection metadata.
+        """
+        return _build_provider(provider, owner).remove_from_collection(
+            collection_id, file_ids, **kwargs
         )

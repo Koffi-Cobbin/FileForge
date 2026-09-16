@@ -78,6 +78,9 @@ class FileSerializer(serializers.ModelSerializer):
             "owner",
             "metadata",
             "upload_strategy",
+            "folder",
+            "collection_id",
+            "collection_name",
             "created_at",
             "updated_at",
         )
@@ -91,6 +94,7 @@ class FileSerializer(serializers.ModelSerializer):
             "owner",
             "metadata",
             "upload_strategy",
+            "collection_name",
             "created_at",
             "updated_at",
         )
@@ -125,6 +129,8 @@ class FileUploadSerializer(serializers.Serializer):
     file = serializers.FileField()
     provider = serializers.CharField()
     name = serializers.CharField(required=False, allow_blank=True)
+    folder = serializers.CharField(required=False, allow_blank=True, default="")
+    collection_id = serializers.CharField(required=False, allow_blank=True, default="")
     mode = serializers.ChoiceField(
         choices=["async", "sync"],
         default="async",
@@ -147,6 +153,8 @@ class DirectUploadInitSerializer(serializers.Serializer):
     provider = serializers.CharField()
     size = serializers.IntegerField(min_value=0)
     content_type = serializers.CharField(required=False, allow_blank=True)
+    folder = serializers.CharField(required=False, allow_blank=True, default="")
+    collection_id = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate_provider(self, value: str) -> str:
         if value not in registry:
@@ -164,6 +172,62 @@ class DirectUploadCompleteSerializer(serializers.Serializer):
     provider_file_id = serializers.CharField(required=False, allow_blank=True)
     url = serializers.URLField(required=False, allow_blank=True)
     provider_response = serializers.JSONField(required=False)
+
+
+# ---------------------------------------------------------------------------
+# Folder serializers
+# ---------------------------------------------------------------------------
+
+
+class FolderCreateSerializer(serializers.Serializer):
+    """Body for ``POST /folders/``."""
+
+    provider = serializers.CharField()
+    path = serializers.CharField()
+
+    def validate_provider(self, value: str) -> str:
+        if value not in registry:
+            raise serializers.ValidationError(
+                f"Unknown provider {value!r}. "
+                f"Available: {registry.names()}"
+            )
+        return value
+
+
+# ---------------------------------------------------------------------------
+# Collection serializers
+# ---------------------------------------------------------------------------
+
+
+class CollectionCreateSerializer(serializers.Serializer):
+    """Body for ``POST /collections/``."""
+
+    provider = serializers.CharField()
+    name = serializers.CharField()
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_provider(self, value: str) -> str:
+        if value not in registry:
+            raise serializers.ValidationError(
+                f"Unknown provider {value!r}. "
+                f"Available: {registry.names()}"
+            )
+        return value
+
+
+class CollectionAssetsSerializer(serializers.Serializer):
+    """Body for ``POST /collections/{id}/assets/`` and ``DELETE /collections/{id}/assets/``."""
+
+    provider = serializers.CharField(required=False, default="cloudinary")
+    file_ids = serializers.ListField(child=serializers.CharField())
+
+    def validate_provider(self, value: str) -> str:
+        if value not in registry:
+            raise serializers.ValidationError(
+                f"Unknown provider {value!r}. "
+                f"Available: {registry.names()}"
+            )
+        return value
 
 
 # ---------------------------------------------------------------------------

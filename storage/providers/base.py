@@ -142,6 +142,86 @@ class BaseStorageProvider:
         yield data[start: None if end is None else end + 1]
 
     # ------------------------------------------------------------------
+    # Folder operations (optional)
+    # ------------------------------------------------------------------
+
+    def list_folders(self, path: str = "", **kwargs: Any) -> list[dict[str, Any]]:
+        """List folders at the given path.
+
+        Providers that support folders should set ``supports_folders = True``
+        and override this method. Returns a list of folder dictionaries with
+        at least ``name`` and ``path`` keys.
+        """
+        raise ProviderUnsupportedOperation(
+            f"Provider {self.name!r} does not support folder operations."
+        )
+
+    def create_folder(self, path: str, **kwargs: Any) -> dict[str, Any]:
+        """Create a folder at the given path.
+
+        Returns a dictionary with folder metadata including ``name`` and ``path``.
+        """
+        raise ProviderUnsupportedOperation(
+            f"Provider {self.name!r} does not support folder operations."
+        )
+
+    def delete_folder(self, path: str, **kwargs: Any) -> None:
+        """Delete a folder at the given path.
+
+        Some providers may not support deleting non-empty folders.
+        """
+        raise ProviderUnsupportedOperation(
+            f"Provider {self.name!r} does not support folder operations."
+        )
+
+    # ------------------------------------------------------------------
+    # Collection operations (optional)
+    # ------------------------------------------------------------------
+
+    def list_collections(self, **kwargs: Any) -> list[dict[str, Any]]:
+        """List all collections/albums.
+
+        Providers that support collections should set ``supports_collections = True``
+        and override this method. Returns a list of collection dictionaries with
+        at least ``id``, ``name``, and ``asset_count`` keys.
+        """
+        raise ProviderUnsupportedOperation(
+            f"Provider {self.name!r} does not support collection operations."
+        )
+
+    def create_collection(self, name: str, **kwargs: Any) -> dict[str, Any]:
+        """Create a collection with the given name.
+
+        Returns a dictionary with collection metadata including ``id``, ``name``,
+        and ``asset_count``.
+        """
+        raise ProviderUnsupportedOperation(
+            f"Provider {self.name!r} does not support collection operations."
+        )
+
+    def add_to_collection(
+        self, collection_id: str, file_ids: list[str], **kwargs: Any
+    ) -> dict[str, Any]:
+        """Add files to a collection.
+
+        Returns a dictionary with the updated collection metadata.
+        """
+        raise ProviderUnsupportedOperation(
+            f"Provider {self.name!r} does not support collection operations."
+        )
+
+    def remove_from_collection(
+        self, collection_id: str, file_ids: list[str], **kwargs: Any
+    ) -> dict[str, Any]:
+        """Remove files from a collection.
+
+        Returns a dictionary with the updated collection metadata.
+        """
+        raise ProviderUnsupportedOperation(
+            f"Provider {self.name!r} does not support collection operations."
+        )
+
+    # ------------------------------------------------------------------
     # Capability flags
     # ------------------------------------------------------------------
 
@@ -150,3 +230,9 @@ class BaseStorageProvider:
 
     #: Whether this provider natively streams in chunks (Range-request aware).
     supports_streaming: bool = False
+
+    #: Whether this provider supports folder operations.
+    supports_folders: bool = False
+
+    #: Whether this provider supports collection/album operations.
+    supports_collections: bool = False

@@ -910,9 +910,9 @@ registered providers.
   -----------------------------------------------------------------------
   { \"providers\": \[
 
-  { \"name\": \"cloudinary\", \"supports_direct_upload\": true },
+  { \"name\": \"cloudinary\", \"supports_direct_upload\": true, \"supports_folders\": true, \"supports_collections\": true },
 
-  { \"name\": \"google_drive\", \"supports_direct_upload\": true }
+  { \"name\": \"google_drive\", \"supports_direct_upload\": true, \"supports_folders\": true, \"supports_collections\": false }
 
   \]
 
@@ -983,8 +983,8 @@ Deletes a credential record. Returns 204 No Content.
 
 **GET /api/files/**
 
-Lists all file records for the calling App. Accepts an optional
-?provider= query parameter.
+Lists all file records for the calling App. Accepts optional query
+parameters: ?provider=, ?folder=, ?collection_id=.
 
 ***Request***
 

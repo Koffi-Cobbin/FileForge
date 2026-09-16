@@ -13,6 +13,8 @@
 | **Async & sync uploads** | Queue small files for background upload (Django-Q2) or block and get the result in one round-trip |
 | **Direct upload** | FileForge issues a signed URL so large files go straight from the client to the provider — never touching your server |
 | **Range-aware streaming** | `GET /api/files/{id}/stream/` proxies files in 5 MB chunks and honours `Range` headers for audio/video seeking |
+| **Folder support** | Organise files into hierarchical folders (Cloudinary and Google Drive) |
+| **Collection support** | Group related assets into collections (Cloudinary) |
 | **Secret masking** | Credential API responses mask sensitive fields; PATCH uses a `"***"` sentinel so partial updates never wipe stored secrets |
 | **No Redis needed** | Django-Q2 uses the ORM as its broker — works out of the box with SQLite or Postgres |
 
@@ -186,6 +188,11 @@ Authorization: Bearer ffk_xK3mAbc123...
 | `GET` | `/api/files/{id}/stream/` | Stream file bytes (Range-aware) |
 | `POST` | `/api/files/direct-upload/` | Initiate direct upload (returns signed URL) |
 | `POST` | `/api/files/direct-upload/complete/` | Finalize direct upload |
+| `GET/POST` | `/api/folders/` | List / create folders |
+| `DELETE` | `/api/folders/{path}/` | Delete a folder |
+| `GET/POST` | `/api/collections/` | List / create collections |
+| `GET` | `/api/collections/{id}/` | Collection details |
+| `POST/DELETE` | `/api/collections/{id}/assets/` | Add / remove assets from collection |
 
 ---
 
@@ -244,8 +251,8 @@ Authorization: Bearer ffk_xK3mAbc123...
 ```json
 {
   "providers": [
-    { "name": "cloudinary", "supports_direct_upload": true, "supports_streaming": false },
-    { "name": "google_drive", "supports_direct_upload": true, "supports_streaming": true }
+    { "name": "cloudinary", "supports_direct_upload": true, "supports_streaming": false, "supports_folders": true, "supports_collections": true },
+    { "name": "google_drive", "supports_direct_upload": true, "supports_streaming": true, "supports_folders": true, "supports_collections": false }
   ]
 }
 ```
@@ -494,6 +501,144 @@ HTTP/1.1 200 OK
 
 ---
 
+#### `GET /api/folders/` — List folders
+
+```http
+GET /api/folders/?provider=cloudinary HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+```
+
+```json
+HTTP/1.1 200 OK
+
+{
+  "folders": [
+    { "name": "products", "path": "products", "created_at": "2026-04-01T10:00:00Z" },
+    { "name": "avatars", "path": "avatars", "created_at": "2026-04-01T10:00:00Z" }
+  ]
+}
+```
+
+---
+
+#### `POST /api/folders/` — Create a folder
+
+```http
+POST /api/folders/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+Content-Type: application/json
+
+{
+  "provider": "cloudinary",
+  "path": "products/shoes"
+}
+```
+
+```json
+HTTP/1.1 201 Created
+
+{
+  "name": "shoes",
+  "path": "products/shoes",
+  "created_at": "2026-04-27T09:00:00Z"
+}
+```
+
+---
+
+#### `DELETE /api/folders/{path}/` — Delete a folder
+
+```http
+DELETE /api/folders/products/shoes/?provider=cloudinary HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+```
+
+```
+HTTP/1.1 204 No Content
+```
+
+> Note: Cloudinary only allows deleting empty folders.
+
+---
+
+#### `GET /api/collections/` — List collections
+
+```http
+GET /api/collections/?provider=cloudinary HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+```
+
+```json
+HTTP/1.1 200 OK
+
+{
+  "collections": [
+    {
+      "id": "12345",
+      "name": "product-photos",
+      "description": "High-quality product images",
+      "asset_count": 42,
+      "created_at": "2026-04-01T10:00:00Z"
+    }
+  ]
+}
+```
+
+---
+
+#### `POST /api/collections/` — Create a collection
+
+```http
+POST /api/collections/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+Content-Type: application/json
+
+{
+  "provider": "cloudinary",
+  "name": "marketing-assets",
+  "description": "Assets for marketing campaigns"
+}
+```
+
+```json
+HTTP/1.1 201 Created
+
+{
+  "id": "12346",
+  "name": "marketing-assets",
+  "description": "Assets for marketing campaigns",
+  "asset_count": 0,
+  "created_at": "2026-04-27T09:00:00Z"
+}
+```
+
+---
+
+#### `POST /api/collections/{id}/assets/` — Add files to collection
+
+```http
+POST /api/collections/12345/assets/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+Content-Type: application/json
+
+{
+  "provider": "cloudinary",
+  "file_ids": ["products/shoe-photo", "products/shoe-angle"]
+}
+```
+
+```json
+HTTP/1.1 200 OK
+
+{
+  "id": "12345",
+  "name": "product-photos",
+  "asset_count": 44
+}
+```
+
+---
+
 ## Adding a Custom Provider
 
 1. Create `storage/providers/<name>.py` subclassing `BaseStorageProvider`:
@@ -505,14 +650,27 @@ class MyProvider(BaseStorageProvider):
     name = "my_provider"
     supports_direct_upload = False
     supports_streaming = False
+    supports_folders = False
+    supports_collections = False
 
-    def upload(self, file, path, *, content_type=None, size=None, **kwargs):
+    def upload(self, file, path, *, content_type=None, size=None, folder=None, **kwargs):
         return UploadResult(provider_file_id="...", url="...")
 
     def download(self, file_id, **kwargs): ...
     def delete(self, file_id, **kwargs): ...
     def update(self, file_id, **kwargs): ...
     def get_url(self, file_id, **kwargs): ...
+    
+    # Optional: Override these if your provider supports folders
+    # def list_folders(self, path="", **kwargs): ...
+    # def create_folder(self, path, **kwargs): ...
+    # def delete_folder(self, path, **kwargs): ...
+    
+    # Optional: Override these if your provider supports collections
+    # def list_collections(self, **kwargs): ...
+    # def create_collection(self, name, **kwargs): ...
+    # def add_to_collection(self, collection_id, file_ids, **kwargs): ...
+    # def remove_from_collection(self, collection_id, file_ids, **kwargs): ...
 ```
 
 2. Register it in `storage/providers/registry.py` inside `register_default_providers()`.

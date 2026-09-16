@@ -36,6 +36,9 @@ class File(models.Model):
     metadata = models.JSONField(default=dict, blank=True)
     temp_path = models.CharField(max_length=1024, blank=True, default="")
     upload_strategy = models.CharField(max_length=16, blank=True, default="")
+    folder = models.CharField(max_length=1024, blank=True, default="", db_index=True)
+    collection_id = models.CharField(max_length=255, blank=True, default="", db_index=True)
+    collection_name = models.CharField(max_length=255, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -44,6 +47,8 @@ class File(models.Model):
         indexes = [
             models.Index(fields=("owner", "provider")),
             models.Index(fields=("status",)),
+            models.Index(fields=("owner", "folder")),
+            models.Index(fields=("owner", "collection_id")),
         ]
 
     def __str__(self) -> str:  # pragma: no cover - debug helper

@@ -34,11 +34,14 @@ from .providers import (
 )
 from .serializers import (
     AppProviderCredentialSerializer,
+    CollectionAssetsSerializer,
+    CollectionCreateSerializer,
     DirectUploadCompleteSerializer,
     DirectUploadInitSerializer,
     FilePatchSerializer,
     FileSerializer,
     FileUploadSerializer,
+    FolderCreateSerializer,
     StorageCredentialSerializer,
     merge_credentials,
 )
@@ -106,6 +109,12 @@ class FileListCreateView(APIView):
         provider = request.query_params.get("provider")
         if provider:
             qs = qs.filter(provider=provider)
+        folder = request.query_params.get("folder")
+        if folder is not None:
+            qs = qs.filter(folder=folder)
+        collection_id = request.query_params.get("collection_id")
+        if collection_id:
+            qs = qs.filter(collection_id=collection_id)
         return Response(FileSerializer(qs, many=True).data)
 
     def post(self, request):
@@ -115,6 +124,8 @@ class FileListCreateView(APIView):
         upload = serializer.validated_data["file"]
         provider = serializer.validated_data["provider"]
         mode = serializer.validated_data.get("mode", "async")
+        folder = serializer.validated_data.get("folder", "")
+        collection_id = serializer.validated_data.get("collection_id", "")
         owner = _resolve_owner(request)
         original_name = (
             serializer.validated_data.get("name")
@@ -155,6 +166,8 @@ class FileListCreateView(APIView):
             status=FileStatus.PENDING,
             temp_path=str(temp_path),
             upload_strategy=mode,
+            folder=folder,
+            collection_id=collection_id,
         )
 
         if mode == "sync":
@@ -272,6 +285,8 @@ class DirectUploadInitView(APIView):
         name = serializer.validated_data["name"]
         size = serializer.validated_data["size"]
         content_type = serializer.validated_data.get("content_type", "")
+        folder = serializer.validated_data.get("folder", "")
+        collection_id = serializer.validated_data.get("collection_id", "")
         owner = _resolve_owner(request)
 
         try:
@@ -280,6 +295,7 @@ class DirectUploadInitView(APIView):
                 owner=owner,
                 content_type=content_type or None,
                 size=size,
+                folder=folder,
             )
         except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
             return _provider_error_response(exc)
@@ -293,6 +309,8 @@ class DirectUploadInitView(APIView):
             status=FileStatus.PENDING,
             upload_strategy="direct",
             metadata={"provider_ref": ticket.provider_ref},
+            folder=folder,
+            collection_id=collection_id,
         )
 
         return Response(
@@ -476,6 +494,187 @@ class FileStreamView(APIView):
             f'inline; filename="{file_obj.name}"'
         )
         return response
+
+
+# ---------------------------------------------------------------------------
+# Folders
+# ---------------------------------------------------------------------------
+
+
+class FolderListCreateView(APIView):
+    """``GET /api/folders/`` and ``POST /api/folders/``.
+
+    GET lists folders at the given path (default: root).
+    POST creates a new folder.
+    """
+
+    authentication_classes = [ApiKeyAuthentication]
+    permission_classes = [IsAuthenticatedApp]
+
+    def get(self, request):
+        provider = request.query_params.get("provider", "cloudinary")
+        path = request.query_params.get("path", "")
+        owner = _resolve_owner(request)
+
+        try:
+            folders = StorageManager.list_folders(provider, path, owner=owner)
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        return Response({"folders": folders})
+
+    def post(self, request):
+        serializer = FolderCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        provider = serializer.validated_data["provider"]
+        path = serializer.validated_data["path"]
+        owner = _resolve_owner(request)
+
+        try:
+            result = StorageManager.create_folder(provider, path, owner=owner)
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        return Response(result, status=status.HTTP_201_CREATED)
+
+
+class FolderDetailView(APIView):
+    """``DELETE /api/folders/{path}/``.
+
+    Deletes a folder. Note: Cloudinary only allows deleting empty folders.
+    """
+
+    authentication_classes = [ApiKeyAuthentication]
+    permission_classes = [IsAuthenticatedApp]
+
+    def delete(self, request, path):
+        provider = request.query_params.get("provider", "cloudinary")
+        owner = _resolve_owner(request)
+
+        try:
+            StorageManager.delete_folder(provider, path, owner=owner)
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Collections
+# ---------------------------------------------------------------------------
+
+
+class CollectionListCreateView(APIView):
+    """``GET /api/collections/`` and ``POST /api/collections/``.
+
+    GET lists all collections for the provider.
+    POST creates a new collection.
+    """
+
+    authentication_classes = [ApiKeyAuthentication]
+    permission_classes = [IsAuthenticatedApp]
+
+    def get(self, request):
+        provider = request.query_params.get("provider", "cloudinary")
+        owner = _resolve_owner(request)
+
+        try:
+            collections = StorageManager.list_collections(provider, owner=owner)
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        return Response({"collections": collections})
+
+    def post(self, request):
+        serializer = CollectionCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        provider = serializer.validated_data["provider"]
+        name = serializer.validated_data["name"]
+        description = serializer.validated_data.get("description", "")
+        owner = _resolve_owner(request)
+
+        try:
+            result = StorageManager.create_collection(
+                provider, name, owner=owner, description=description
+            )
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        return Response(result, status=status.HTTP_201_CREATED)
+
+
+class CollectionDetailView(APIView):
+    """``GET /api/collections/{collection_id}/``.
+
+    Returns details for a specific collection.
+    """
+
+    authentication_classes = [ApiKeyAuthentication]
+    permission_classes = [IsAuthenticatedApp]
+
+    def get(self, request, collection_id):
+        provider = request.query_params.get("provider", "cloudinary")
+        owner = _resolve_owner(request)
+
+        try:
+            collections = StorageManager.list_collections(provider, owner=owner)
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        collection = next(
+            (c for c in collections if str(c["id"]) == str(collection_id)), None
+        )
+        if not collection:
+            return Response(
+                {"detail": "Collection not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response(collection)
+
+
+class CollectionAssetsView(APIView):
+    """``POST /api/collections/{collection_id}/assets/`` and
+    ``DELETE /api/collections/{collection_id}/assets/``.
+
+    POST adds assets to a collection.
+    DELETE removes assets from a collection.
+    """
+
+    authentication_classes = [ApiKeyAuthentication]
+    permission_classes = [IsAuthenticatedApp]
+
+    def post(self, request, collection_id):
+        serializer = CollectionAssetsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        provider = serializer.validated_data.get("provider", "cloudinary")
+        file_ids = serializer.validated_data["file_ids"]
+        owner = _resolve_owner(request)
+
+        try:
+            result = StorageManager.add_to_collection(
+                provider, collection_id, file_ids, owner=owner
+            )
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        return Response(result)
+
+    def delete(self, request, collection_id):
+        serializer = CollectionAssetsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        provider = serializer.validated_data.get("provider", "cloudinary")
+        file_ids = serializer.validated_data["file_ids"]
+        owner = _resolve_owner(request)
+
+        try:
+            result = StorageManager.remove_from_collection(
+                provider, collection_id, file_ids, owner=owner
+            )
+        except (ProviderError, ProviderConfigurationError, ProviderUnsupportedOperation) as exc:
+            return _provider_error_response(exc)
+
+        return Response(result)
 
 
 # ---------------------------------------------------------------------------
