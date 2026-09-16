@@ -330,6 +330,8 @@ HTTP/1.1 201 Created
 
 Files at or below the provider's sync threshold (default 5 MB) can use `mode: "async"` (default — returns 202 immediately, poll for result) or `mode: "sync"` (blocks until the upload completes, returns 200).
 
+**Basic upload:**
+
 ```http
 POST /api/files/ HTTP/1.1
 Authorization: Bearer ffk_xK3mAbc123...
@@ -347,6 +349,52 @@ cloudinary
 ------Boundary--
 ```
 
+**Upload to a specific folder:**
+
+```http
+POST /api/files/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+Content-Type: multipart/form-data; boundary=----Boundary
+
+------Boundary
+Content-Disposition: form-data; name="file"; filename="shoe-photo.jpg"
+Content-Type: image/jpeg
+
+<binary file data>
+------Boundary
+Content-Disposition: form-data; name="provider"
+
+cloudinary
+------Boundary
+Content-Disposition: form-data; name="folder"
+
+products/shoes
+------Boundary--
+```
+
+**Upload and add to a collection:**
+
+```http
+POST /api/files/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+Content-Type: multipart/form-data; boundary=----Boundary
+
+------Boundary
+Content-Disposition: form-data; name="file"; filename="banner.png"
+Content-Type: image/png
+
+<binary file data>
+------Boundary
+Content-Disposition: form-data; name="provider"
+
+cloudinary
+------Boundary
+Content-Disposition: form-data; name="collection_id"
+
+12345
+------Boundary--
+```
+
 ```json
 HTTP/1.1 202 Accepted
 
@@ -361,6 +409,9 @@ HTTP/1.1 202 Accepted
   "status": "pending",
   "owner": "app_xk3m9pq7rz1c",
   "upload_strategy": "async",
+  "folder": "products/shoes",
+  "collection_id": "12345",
+  "collection_name": "",
   "created_at": "2026-04-27T09:00:00Z",
   "updated_at": "2026-04-27T09:00:00Z"
 }
@@ -452,12 +503,30 @@ Only providers with `supports_streaming: true` (e.g. Google Drive) use native ch
 
 Use for files above the provider's sync threshold. The file bytes never pass through FileForge.
 
+**Basic direct upload:**
+
 ```http
 POST /api/files/direct-upload/ HTTP/1.1
 Authorization: Bearer ffk_xK3mAbc123...
 Content-Type: application/json
 
 { "name": "large-video.mp4", "provider": "cloudinary", "size": 52428800, "content_type": "video/mp4" }
+```
+
+**Direct upload to a specific folder:**
+
+```http
+POST /api/files/direct-upload/ HTTP/1.1
+Authorization: Bearer ffk_xK3mAbc123...
+Content-Type: application/json
+
+{
+  "name": "product-demo.mp4",
+  "provider": "cloudinary",
+  "size": 104857600,
+  "content_type": "video/mp4",
+  "folder": "products/videos"
+}
 ```
 
 ```json

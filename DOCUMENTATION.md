@@ -1043,28 +1043,35 @@ response is returned immediately (async, default) or only after the
 upload completes (sync).
 
   ----------------------------------------------------------------------------
-  **Field**    **Type**      **Required**   **Description**
-  ------------ ------------- -------------- ----------------------------------
-  file         File          Yes            The file to upload.
-               (multipart)
+  **Field**        **Type**      **Required**   **Description**
+  ---------------- ------------- -------------- ----------------------------------
+  file             File          Yes            The file to upload.
+                   (multipart)
 
-  provider     string        Yes            \"cloudinary\" or \"google_drive\"
-                                            (or any registered provider).
+  provider         string        Yes            \"cloudinary\" or \"google_drive\"
+                                                (or any registered provider).
 
-  name         string        No             Override filename. Defaults to the
-                                            original filename.
+  name             string        No             Override filename. Defaults to the
+                                                original filename.
 
-  mode         string        No             Upload execution mode. "async"
-                                            (default): queue the upload and
-                                            return 202 immediately with status
-                                            "pending"; poll GET
-                                            /api/files/{id}/ for the final
-                                            result. "sync": block until the
-                                            provider upload finishes and
-                                            return 200 with the completed File
-                                            in a single response. Only valid
-                                            for files at or below the
-                                            provider's sync size threshold.
+  folder           string        No             Upload to a specific folder path
+                                                (e.g., \"products/shoes\"). Creates
+                                                the folder if it doesn't exist.
+
+  collection_id    string        No             Add the file to a collection after
+                                                upload (e.g., \"12345\").
+
+  mode             string        No             Upload execution mode. "async"
+                                                (default): queue the upload and
+                                                return 202 immediately with status
+                                                "pending"; poll GET
+                                                /api/files/{id}/ for the final
+                                                result. "sync": block until the
+                                                provider upload finishes and
+                                                return 200 with the completed File
+                                                in a single response. Only valid
+                                                for files at or below the
+                                                provider's sync size threshold.
   ----------------------------------------------------------------------------
 
 ***Request***
@@ -1089,6 +1096,70 @@ upload completes (sync).
   Content-Disposition: form-data; name=\"provider\"
 
   cloudinary
+
+  \-\-\-\-\--B\--
+  -----------------------------------------------------------------------
+
+***Request --- Upload to a specific folder***
+
+  -----------------------------------------------------------------------
+  POST /api/files/ HTTP/1.1
+
+  Authorization: Bearer ffk_xK3mAbc123\...
+
+  Content-Type: multipart/form-data; boundary=\-\-\--B
+
+  \-\-\-\-\--B
+
+  Content-Disposition: form-data; name=\"file\"; filename=\"shoe-photo.jpg\"
+
+  Content-Type: image/jpeg
+
+  \<binary data\>
+
+  \-\-\-\-\--B
+
+  Content-Disposition: form-data; name=\"provider\"
+
+  cloudinary
+
+  \-\-\-\-\--B
+
+  Content-Disposition: form-data; name=\"folder\"
+
+  products/shoes
+
+  \-\-\-\-\--B\--
+  -----------------------------------------------------------------------
+
+***Request --- Upload and add to a collection***
+
+  -----------------------------------------------------------------------
+  POST /api/files/ HTTP/1.1
+
+  Authorization: Bearer ffk_xK3mAbc123\...
+
+  Content-Type: multipart/form-data; boundary=\-\-\--B
+
+  \-\-\-\-\--B
+
+  Content-Disposition: form-data; name=\"file\"; filename=\"banner.png\"
+
+  Content-Type: image/png
+
+  \<binary data\>
+
+  \-\-\-\-\--B
+
+  Content-Disposition: form-data; name=\"provider\"
+
+  cloudinary
+
+  \-\-\-\-\--B
+
+  Content-Disposition: form-data; name=\"collection_id\"
+
+  12345
 
   \-\-\-\-\--B\--
   -----------------------------------------------------------------------
