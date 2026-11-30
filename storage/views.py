@@ -12,6 +12,7 @@ valid ``ApiKey`` before any view logic runs.
 """
 from __future__ import annotations
 
+from django.conf import settings
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django_q.tasks import async_task
