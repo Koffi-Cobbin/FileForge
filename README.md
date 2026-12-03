@@ -174,6 +174,9 @@ Authorization: Bearer ffk_xK3mAbc123...
 | `POST` | `/auth/apps/{id}/keys/{key_id}/revoke/` | Revoke an API key |
 | `GET/POST` | `/auth/apps/{id}/providers/` | List / upsert provider credentials via JWT |
 | `GET/PATCH/DELETE` | `/auth/apps/{id}/providers/{provider}/` | Provider credential detail |
+| `GET/POST` | `/auth/apps/{id}/sheets/` | List / create Google Sheets endpoints |
+| `GET/PATCH/DELETE` | `/auth/apps/{id}/sheets/{id}/` | Sheet endpoint detail and method configuration |
+| `GET` | `/auth/apps/{id}/sheets/service-account/` | Get the service-account email |
 
 ### Storage API (`/api/`) — API key required
 
@@ -188,6 +191,8 @@ Authorization: Bearer ffk_xK3mAbc123...
 | `GET` | `/api/files/{id}/stream/` | Stream file bytes (Range-aware) |
 | `POST` | `/api/files/direct-upload/` | Initiate direct upload (returns signed URL) |
 | `POST` | `/api/files/direct-upload/complete/` | Finalize direct upload |
+| `GET/POST` | `/api/sheets/{slug}/` | Read or append sheet rows |
+| `GET/PUT/DELETE` | `/api/sheets/{slug}/{row_id}/` | Read, update, or delete one row |
 | `GET/POST` | `/api/folders/` | List / create folders |
 | `DELETE` | `/api/folders/{path}/` | Delete a folder |
 | `GET/POST` | `/api/collections/` | List / create collections |
@@ -708,6 +713,79 @@ HTTP/1.1 200 OK
 
 ---
 
+## Google Sheets API
+
+Register a public or private Google tab through the JWT management API:
+
+```http
+POST /auth/apps/{app_id}/sheets/ HTTP/1.1
+Authorization: Bearer <access_token>
+Content-Type: application/json
+
+{
+  "name": "Team Sheet",
+  "sheet_url": "https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit",
+  "tab_name": "People",
+  "is_public_sheet": false,
+  "allow_get": true,
+  "allow_post": false,
+  "allow_put": false,
+  "allow_delete": false,
+  "read_requires_key": false
+}
+```
+
+The data API is available at `/api/sheets/{slug}/`. Public sheets can read
+anonymously when `read_requires_key=false`; keyed reads and all writes require
+the owning App's `ffk_` key and the corresponding method flag.
+
+Private sheets and every write use the configured Google service account.
+Share private sheets with the email returned by
+`GET /auth/apps/{app_id}/sheets/service-account/` and grant Editor access for
+writes.
+
+### Data API
+
+```http
+GET /api/sheets/{slug}/?limit=50&offset=0&Name=Ada
+Authorization: Bearer ffk_...        # only when read_requires_key=true
+```
+
+- `limit` defaults to `100` and is capped by `SHEETS_MAX_LIMIT` (default `1000`).
+- `offset` defaults to `0`.
+- Any other query parameter filters rows by case-insensitive exact match on that
+  column. An unknown column returns `400` with the valid column names.
+- `GET /api/sheets/{slug}/{row_id}/` returns one row or `404`.
+- `POST` appends a row, `PUT` performs a partial update, and `DELETE` removes a
+  row. Writes require the owning App's `ffk_` key and the matching `allow_*`
+  flag.
+- The header row is row 1 and cannot be modified or deleted through the API.
+
+Error responses use DRF's standard shape (`{"detail": "..."}`). Status codes:
+`400` invalid input, `401` missing/invalid key, `403` another App's key,
+`404` endpoint/row missing, `405` method disabled, `409` write-lock timeout,
+`413` body or sheet too large, `429` throttled, `502` Google unreachable or
+permission error, `503` Google quota exhausted, `504` Google timeout.
+
+Rows are returned as JSON objects keyed by header names, plus `_id`, which is
+the sheet row number starting at 2. All values are strings. API-supplied values
+use Google Sheets `RAW` input, so values beginning with `=` are not executed as
+formulas.
+
+### Known limitations
+
+- `_id` is the sheet row number and shifts after a delete, so previously
+  returned ids may point at different rows.
+- All values are strings; there is no type inference.
+- Public sheet reads depend on Google's CSV export and may be rate-limited by
+  Google.
+- Anonymous reads expose the sheet to anyone with the endpoint URL. Slugs are
+  not secret.
+- Writes require the service account to have Editor access. Heavy write traffic
+  is bounded by Google's Sheets API quotas.
+
+---
+
 ## Adding a Custom Provider
 
 1. Create `storage/providers/<name>.py` subclassing `BaseStorageProvider`:
@@ -763,6 +841,12 @@ No views, serializers, or services need to change.
 | `FILEFORGE_Q_SYNC` | `0` | Set to `1` to run background tasks synchronously (useful in tests). |
 | `JWT_ACCESS_MINUTES` | `30` | JWT access token lifetime. |
 | `JWT_REFRESH_DAYS` | `7` | JWT refresh token lifetime (rotation enabled). |
+| `SHEETS_CACHE_TTL` | `30` | Google Sheets row cache lifetime in seconds. |
+| `SHEETS_ANON_RATE` | `120/min` | Anonymous Sheets GET throttle. |
+| `SHEETS_KEY_RATE` | `600/min` | Keyed Sheets request throttle. |
+| `SHEETS_WRITE_RATE` | `30/min` | Per-endpoint write throttle. |
+| `SHEETS_MAX_LIMIT` | `1000` | Maximum rows returned per page. |
+| `SHEETS_HTTP_TIMEOUT` | `10` | Public Google Sheets CSV HTTP timeout. |
 
 **Google Drive** (pick one auth mode):
 

@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     "django_q",
     "fileforge_auth",
     "storage",
+    "sheets",
 ]
 
 MIDDLEWARE = [
@@ -187,6 +188,16 @@ else:
 CORS_ALLOW_CREDENTIALS = True
 
 # ---------------------------------------------------------------------------
+# Cache
+# ---------------------------------------------------------------------------
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "fileforge_cache",
+    },
+}
+
+# ---------------------------------------------------------------------------
 # FileForge configuration
 # ---------------------------------------------------------------------------
 FILEFORGE_TEMP_DIR = Path(
@@ -249,6 +260,16 @@ FILEFORGE_PROVIDER_ENV_CREDENTIALS = {
         ),
     },
 }
+
+# ---------------------------------------------------------------------------
+# Google Sheets API
+# ---------------------------------------------------------------------------
+SHEETS_CACHE_TTL = int(os.environ.get("SHEETS_CACHE_TTL", 30))
+SHEETS_ANON_RATE = os.environ.get("SHEETS_ANON_RATE", "120/min")
+SHEETS_KEY_RATE = os.environ.get("SHEETS_KEY_RATE", "600/min")
+SHEETS_WRITE_RATE = os.environ.get("SHEETS_WRITE_RATE", "30/min")
+SHEETS_MAX_LIMIT = int(os.environ.get("SHEETS_MAX_LIMIT", 1000))
+SHEETS_HTTP_TIMEOUT = int(os.environ.get("SHEETS_HTTP_TIMEOUT", 10))
 
 # Kept for backward-compat — new code reads owner from request.auth.app.owner_slug
 FILEFORGE_OWNER_HEADER = "X-App-Owner"

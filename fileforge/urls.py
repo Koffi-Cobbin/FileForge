@@ -32,6 +32,8 @@ def root(_request):
                 "providers":             "/api/providers/",
                 "credentials":           "/api/credentials/",
                 "health":                "/api/health/",
+                "sheets":                "/api/sheets/{slug}/",
+                "sheet_management":       "/auth/apps/{id}/sheets/",
             },
         }
     )
@@ -42,6 +44,8 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("auth/", include("fileforge_auth.urls")),
     path("api/", include("storage.urls")),
+    path("api/sheets/", include("sheets.urls")),
+    path("auth/apps/<int:app_id>/sheets/", include("sheets.management_urls")),
 ]
 
 if settings.DEBUG:

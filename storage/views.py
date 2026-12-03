@@ -47,6 +47,7 @@ from .serializers import (
     merge_credentials,
 )
 from .services import StorageManager
+from .tasks import process_file_upload
 from .utils import (
     delete_temp_file,
     save_to_temp,
@@ -191,7 +192,6 @@ class FileListCreateView(APIView):
         except Exception:
             # If the queue is unavailable, fall back to an inline call so
             # the upload is not silently lost.
-            from .tasks import process_file_upload
             process_file_upload(file_obj.id)
             file_obj.refresh_from_db()
 
@@ -202,8 +202,6 @@ class FileListCreateView(APIView):
 
     def _upload_sync(self, file_obj: File) -> Response:
         """Run the provider upload inline and return the final File state."""
-        from .tasks import process_file_upload
-
         process_file_upload(file_obj.id)
         file_obj.refresh_from_db()
 

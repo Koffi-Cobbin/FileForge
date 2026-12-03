@@ -6,6 +6,7 @@ django-q2>=1.7
 google-api-python-client>=2.130
 google-auth>=2.30
 google-auth-httplib2>=0.2
+httplib2>=0.20
 requests>=2.32
 gunicorn>=22.0
 Pillow
