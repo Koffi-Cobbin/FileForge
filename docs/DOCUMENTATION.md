@@ -20,10 +20,10 @@ Version 2.1 · May 2026
 - [3. Configuration](#3-configuration)
   - [3.1 Core Settings](#31-core-settings)
   - [3.2 JWT Settings](#32-jwt-settings)
-  - [3.3 Google Drive Credentials](#33-google-drive-credentials)
+  - [3.3 Google Credentials](#33-google-credentials)
   - [3.4 Cloudinary Credentials](#34-cloudinary-credentials)
   - [3.5 Per-Provider Sync Size Overrides](#35-per-provider-sync-size-overrides)
-  - [3.6 Per-Owner Credential Overrides](#36-per-owner-credential-overrides)
+  - [3.6 Per-App Credentials (Required)](#36-per-app-credentials-required)
 - [4. Authentication & Ownership](#4-authentication--ownership)
   - [4.1 Developer Accounts (JWT)](#41-developer-accounts-jwt)
   - [4.2 App API Keys (Storage API)](#42-app-api-keys-storage-api)
@@ -109,7 +109,7 @@ FileForge is infrastructure: a self-hosted service that a developer deploys and 
 | File record | A database row tracking a file's metadata, upload status, and reference to the provider's own file ID. |
 | Async upload | Small files are buffered to disk then uploaded to the provider by a background worker (Django-Q2). The API returns immediately with status: pending. |
 | Direct upload | Large files bypass FileForge entirely. FileForge issues a signed URL; the client uploads straight to the provider. |
-| Credential | Provider-specific secrets stored per app owner. Merged with environment-level defaults to authenticate the provider call. |
+| Credential | Provider-specific secrets stored per app owner. Required for every provider call; there is no environment-level fallback. |
 
 ### 1.2 Architecture Overview
 
@@ -259,39 +259,27 @@ All configuration is driven by environment variables, typically stored in a `.en
 | `JWT_ACCESS_MINUTES` | 30 | Lifetime of an access token in minutes. |
 | `JWT_REFRESH_DAYS` | 7 | Lifetime of a refresh token in days. Rotation is enabled — each refresh issues a new pair and blacklists the old refresh token. |
 
-### 3.3 Google Drive Credentials
+### 3.3 Google Credentials
 
-The Google Drive provider supports two authentication modes. OAuth2 is tried first; if its keys are absent, the provider falls back to service account.
+Storage is **strictly bring-your-own-credentials**. Google Drive credentials are registered per app via `POST /api/credentials/`; environment variables are **never** used as a fallback for storage operations. Each app must supply one complete authentication mode:
 
-*OAuth2 refresh-token mode (personal Drive accounts)*
+- OAuth2: `oauth2_client_id`, `oauth2_client_secret`, and `oauth2_refresh_token` (all three), or
+- Service account: `service_account_json` **or** `service_account_file`.
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `GOOGLE_CLIENT_ID` | All three | OAuth2 client ID from Google Cloud Console. |
-| `GOOGLE_CLIENT_SECRET` | All three | OAuth2 client secret. |
-| `GOOGLE_REFRESH_TOKEN` | All three | Offline refresh token. Generate once with the bundled `generate_google_token.py` script. |
+Partial sets are rejected with a 400 that names the missing fields.
 
-*Service account mode (Google Workspace / shared drives)*
+The only Google environment variables the backend reads are the service-account pair used by the Sheets module:
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` | One of the two | Full service account key JSON as a single-line string. |
-| `GOOGLE_SERVICE_ACCOUNT_FILE` | One of the two | Filesystem path to the service account key JSON file. |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | One of the two | Service account key JSON. Used by the Sheets module only. |
+| `GOOGLE_SERVICE_ACCOUNT_FILE` | One of the two | Path to the service account key JSON file. Used by the Sheets module only. |
 
-*Shared optional setting (both modes)*
-
-| Variable | Required | Description |
-| --- | --- | --- |
-| `GOOGLE_DRIVE_FOLDER_ID` | No | Parent folder ID where uploaded files will be placed. |
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, and `GOOGLE_DRIVE_FOLDER_ID` are no longer used as storage defaults. Configure the equivalent per-app credential fields instead (see Section 8.2).
 
 ### 3.4 Cloudinary Credentials
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `CLOUDINARY_URL` | One option | Full Cloudinary URL: `cloudinary://api_key:api_secret@cloud_name`. |
-| `CLOUDINARY_CLOUD_NAME` | Or these three | Your Cloudinary cloud name. |
-| `CLOUDINARY_API_KEY` | Or these three | Cloudinary API key. |
-| `CLOUDINARY_API_SECRET` | Or these three | Cloudinary API secret. |
+Cloudinary credentials are registered per app via `POST /api/credentials/`. Environment variables (`CLOUDINARY_URL`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`) are **not** used as storage fallbacks. Each app must store either a `url` or the full `cloud_name` + `api_key` + `api_secret` triple.
 
 ### 3.5 Per-Provider Sync Size Overrides
 
@@ -300,9 +288,15 @@ FILEFORGE_GOOGLE_DRIVE_MAX_SYNC_SIZE=5242880 # 5 MB
 FILEFORGE_CLOUDINARY_MAX_SYNC_SIZE=10485760 # 10 MB
 ```
 
-### 3.6 Per-Owner Credential Overrides
+### 3.6 Per-App Credentials (Required)
 
-Environment variables provide system-wide defaults. To use different credentials for a specific App (e.g. a customer's own Cloudinary account), store them via `POST /api/credentials/` using that App's API key. Per-owner credentials win over environment defaults at request time.
+FileForge does **not** fall back to environment-level storage credentials. Every app must register a complete credential set for each provider it uses via `POST /api/credentials/`. At request time only the credential row belonging to the authenticated app's `owner_slug` is used.
+
+- **Missing credentials** → `400` with `No '<provider>' credentials are configured for this app.`
+- **Incomplete credentials** → `400` naming the missing fields (for example, a Google Drive OAuth2 set missing `oauth2_refresh_token`, or a Cloudinary set missing `api_secret`).
+- **Credentials are isolated per app** — one app's credentials are never visible to or used by another app.
+
+`POST /api/files/` validates credentials before creating a `File` row or queueing a background upload. `POST /api/files/direct-upload/` validates them before issuing an upload ticket. All other provider operations fail with `400` when credentials are missing or incomplete.
 
 ## 4. Authentication & Ownership
 
@@ -712,6 +706,8 @@ Authorization: Bearer ffk_xK3mAbc123...
 #### `POST /api/credentials/`
 
 Creates or upserts (updates on conflict) credentials for a provider, scoped to the calling App.
+
+> Credentials are required. Storage operations for a provider fail with `400` when that App has no stored credentials or an incomplete set. Environment variables are **not** used as a fallback, and credentials belonging to other Apps are never used.
 
 **Request**
 
@@ -1129,14 +1125,24 @@ Use this flow when you want a single round-trip with no polling. The web worker 
 
 **Credentials**
 
-```bash
-# Option A — URL string
-CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
-# Option B — individual values
-CLOUDINARY_CLOUD_NAME=my-cloud
-CLOUDINARY_API_KEY=123456789012345
-CLOUDINARY_API_SECRET=my-api-secret
+Cloudinary credentials are stored per app via `POST /api/credentials/`, not as environment variables. Send either a URL string or the individual values:
+
+```json
+// Option A — URL string
+{ "provider": "cloudinary", "credentials": { "url": "cloudinary://api_key:api_secret@cloud_name" } }
+
+// Option B — individual values
+{
+  "provider": "cloudinary",
+  "credentials": {
+    "cloud_name": "my-cloud",
+    "api_key": "123456789012345",
+    "api_secret": "my-api-secret"
+  }
+}
 ```
+
+Partial sets are rejected; provide the URL or all three individual values.
 
 **Optional credential fields**
 
@@ -1150,7 +1156,7 @@ CLOUDINARY_API_SECRET=my-api-secret
 
 ### 8.2 Google Drive
 
-The provider supports two authentication modes. OAuth2 is attempted first; service account is the fallback.
+Each app must store exactly one **complete** authentication mode. Partial sets are rejected, and there is no environment fallback.
 
 **Authentication Mode A — OAuth2 Refresh Token (personal Drive accounts)**
 
@@ -1163,12 +1169,17 @@ Use this mode to upload into a personal Google Drive account (your own or a shar
    python generate_google_token.py
    ```
 
-3. Copy the printed values into your environment:
+3. Store all three OAuth2 values as per-app credentials via `POST /api/credentials/`:
 
-   ```bash
-   GOOGLE_CLIENT_ID=<client id>
-   GOOGLE_CLIENT_SECRET=<client secret>
-   GOOGLE_REFRESH_TOKEN=<refresh token>
+   ```json
+   {
+     "provider": "google_drive",
+     "credentials": {
+       "oauth2_client_id": "<client id>",
+       "oauth2_client_secret": "<client secret>",
+       "oauth2_refresh_token": "<refresh token>"
+     }
+   }
    ```
 
 The access token is refreshed automatically whenever it expires — no manual intervention required.
@@ -1180,20 +1191,32 @@ Use this mode for Google Workspace or when you need to upload into a shared driv
 1. In Google Cloud Console, create a service account.
 2. Share the target Drive folder with the service account email address.
 3. Download a JSON key file.
-4. Set `GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_SERVICE_ACCOUNT_FILE`.
-5. Set `GOOGLE_DRIVE_FOLDER_ID` to the target folder's ID.
+4. Store the service account and optional folder as per-app credentials via `POST /api/credentials/`:
+
+   ```json
+   {
+     "provider": "google_drive",
+     "credentials": {
+       "service_account_json": "<key JSON string or object>",
+       "folder_id": "<target folder id>"
+     }
+   }
+   ```
+
+   Alternatively, set `service_account_file` to a filesystem path.
+   Note: the service-account environment variables in Section 3.3 are used by the Sheets module, **not** as a storage fallback.
 - Files uploaded without `folder_id` go to the service account root — not visible to humans in Drive.
 
-**Credential fields (per-owner via `POST /api/credentials/`)**
+**Credential fields (per app via `POST /api/credentials/`)**
 
-| Field | Auth mode | Description |
+| Field | Auth mode | Required |
 | --- | --- | --- |
-| `oauth2_client_id` | OAuth2 | OAuth2 client ID. |
-| `oauth2_client_secret` | OAuth2 | OAuth2 client secret. |
-| `oauth2_refresh_token` | OAuth2 | Offline refresh token. |
-| `service_account_json` | Service account | JSON key as a string or dict. |
-| `service_account_file` | Service account | Path to the JSON key file. |
-| `folder_id` | Both | Parent Drive folder ID. |
+| `oauth2_client_id` | OAuth2 | With the other two OAuth2 fields |
+| `oauth2_client_secret` | OAuth2 | With the other two OAuth2 fields |
+| `oauth2_refresh_token` | OAuth2 | With the other two OAuth2 fields |
+| `service_account_json` | Service account | One of the two service-account fields |
+| `service_account_file` | Service account | One of the two service-account fields |
+| `folder_id` | Both | Optional |
 
 **Upload behaviour**
 
@@ -1250,7 +1273,7 @@ If `supports_streaming` is True, the file is eligible for `GET /api/files/{id}/s
        registry.register("my_provider", MyProvider)
    ```
 
-3. Add credential keys to `FILEFORGE_PROVIDER_ENV_CREDENTIALS` in `settings.py`.
+3. Override `validate_credentials()` in the provider to reject missing or incomplete credential sets. Credentials are stored per app and supplied at runtime through `POST /api/credentials/`; do **not** add environment-level fallbacks.
 
 No views, serializers, or services need to change.
 
@@ -1403,7 +1426,7 @@ Responses use DRF's standard shape (`{"detail": "..."}`).
 | `owner` | CharField | App's `owner_slug`. Unique constraint with provider. |
 | `provider` | CharField | Provider name. |
 | `credentials` | JSONField | Provider-specific credential blob. |
-| `is_default` | BooleanField | Informational. |
+| `is_default` | BooleanField | Informational only; does not enable any environment fallback. |
 | `created_at` | DateTimeField | Auto-set on creation. |
 | `updated_at` | DateTimeField | Auto-updated on save. |
 
@@ -1675,7 +1698,7 @@ FileForge API keys grant full read/write access to the App's data. Never expose 
 
 ### 14.4 Credential Storage
 
-Provider credentials stored in `StorageCredential` are saved as plaintext JSON. For production, consider encrypting the credentials column (e.g. with django-cryptography), or store credentials only as environment variables.
+Provider credentials stored in `StorageCredential` are saved as plaintext JSON. For production, consider encrypting the credentials column (e.g. with django-cryptography). Environment-level storage fallbacks are intentionally not supported, so every app's secrets live in its own credential row.
 
 ### 14.5 Temp File Security
 

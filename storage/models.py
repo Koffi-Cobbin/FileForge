@@ -59,8 +59,8 @@ class StorageCredential(models.Model):
     """Per-owner credentials for a single provider.
 
     `credentials` is a JSON blob whose shape is provider-specific. The
-    StorageManager merges these with environment-level defaults before
-    instantiating the provider.
+    StorageManager resolves only the row belonging to the requesting app's
+    owner; there is no environment-level fallback.
     """
 
     owner = models.CharField(max_length=255, db_index=True)

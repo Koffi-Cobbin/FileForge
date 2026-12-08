@@ -37,10 +37,7 @@ CSRF_TRUSTED_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
     "http://localhost:5000",
-    "http://127.0.0.1:5000"
-    "https://*.replit.dev",
-    "https://*.replit.app",
-    "https://*.repl.co",
+    "http://127.0.0.1:5000",
 ]
 
 INSTALLED_APPS = [
@@ -225,41 +222,20 @@ FILEFORGE_PROVIDER_MAX_SYNC_SIZE = {
 }
 
 # ---------------------------------------------------------------------------
-# Provider credentials
+# Google service account (Sheets module)
 #
-# These are the FileForge operator's own env-level defaults, merged with
-# per-owner StorageCredential rows at request time. Per-owner credentials
-# always win over these defaults.
+# Storage is strictly bring-your-own-credentials: every app must register its
+# own provider credentials via POST /api/credentials/. Environment-level
+# credentials are NEVER used as a fallback for storage operations.
 #
-# Cloudinary: the provider builds its own urllib3 ProxyManager per-instance
-# so api_proxy is just another credential key — no SDK globals are touched.
-#
-# PythonAnywhere free accounts require outbound HTTP to go through their
-# proxy. Set CLOUDINARY_API_PROXY to http://proxy.server:3128 (or leave it
-# unset on paid accounts / other hosts where direct connections are allowed).
+# The service-account keys below are consumed only by the Google Sheets module
+# (sheets/services/sheets_manager.py). Google Drive storage credentials,
+# including OAuth2 and service accounts, must be stored per app.
 # ---------------------------------------------------------------------------
 FILEFORGE_PROVIDER_ENV_CREDENTIALS = {
     "google_drive": {
-        # --- Service account auth (Workspace / shared drives) ---
         "service_account_json": os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON"),
         "service_account_file": os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE"),
-        # --- OAuth2 refresh-token auth (personal Drive accounts) ---
-        # Generate with: python generate_google_token.py
-        "oauth2_client_id": os.environ.get("GOOGLE_CLIENT_ID"),
-        "oauth2_client_secret": os.environ.get("GOOGLE_CLIENT_SECRET"),
-        "oauth2_refresh_token": os.environ.get("GOOGLE_REFRESH_TOKEN"),
-        # --- Shared ---
-        "folder_id": os.environ.get("GOOGLE_DRIVE_FOLDER_ID"),
-    },
-    "cloudinary": {
-        "cloud_name": os.environ.get("CLOUDINARY_CLOUD_NAME"),
-        "api_key": os.environ.get("CLOUDINARY_API_KEY"),
-        "api_secret": os.environ.get("CLOUDINARY_API_SECRET"),
-        "url": os.environ.get("CLOUDINARY_URL"),
-        "api_proxy": os.environ.get(
-            "CLOUDINARY_API_PROXY",
-            "http://proxy.server:3128" if ON_PYTHONANYWHERE else "",
-        ),
     },
 }
 

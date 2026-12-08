@@ -63,6 +63,23 @@ class BaseStorageProvider:
     def __init__(self, credentials: Mapping[str, Any] | None = None) -> None:
         self.credentials: dict[str, Any] = dict(credentials or {})
 
+    def validate_credentials(self) -> None:
+        """Raise :class:`ProviderConfigurationError` if credentials are unusable.
+
+        ``StorageManager`` calls this immediately after instantiation, before
+        any provider operation, so configuration problems surface as a 400
+        instead of a mid-operation failure. Providers with multiple auth modes
+        (e.g. OAuth2 vs service account) should override this to enforce that
+        a *complete* credential set was supplied — partial sets are rejected
+        rather than silently completed from environment defaults.
+
+        The default implementation only requires at least one credential.
+        """
+        if not self.credentials:
+            raise ProviderConfigurationError(
+                f"Provider {self.name!r} requires credentials, but none were configured."
+            )
+
     # ------------------------------------------------------------------
     # Core CRUD
     # ------------------------------------------------------------------

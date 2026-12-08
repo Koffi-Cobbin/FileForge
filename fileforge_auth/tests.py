@@ -573,6 +573,15 @@ class UploadModeTests(TestCase):
         self.dev = make_developer(email="uploader@example.com", password="StrongPass123!")
         self.app = make_app(self.dev, "Upload Mode App")
         self.key, self.raw = make_api_key(self.app)
+        StorageCredential.objects.create(
+            owner=self.app.owner_slug,
+            provider="cloudinary",
+            credentials={
+                "cloud_name": "test-cloud",
+                "api_key": "test-key",
+                "api_secret": "test-secret",
+            },
+        )
 
     def _small_file(self, name="test.txt", content=b"hello"):
         from django.core.files.uploadedfile import SimpleUploadedFile

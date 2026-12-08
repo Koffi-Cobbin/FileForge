@@ -1,6 +1,16 @@
 # FileForge
 
-> A pluggable cloud-storage bridge built with Django REST Framework. External apps register through cryptographic API keys and route file uploads to any registered provider (Google Drive, Cloudinary, or a custom adapter) via a unified REST API.
+> A pluggable cloud-storage bridge built with Django REST Framework. External apps authenticate with cryptographic API keys and route file uploads to any registered provider (Google Drive, Cloudinary, or a custom adapter) via a unified REST API. A built-in Google Sheets module also exposes managed spreadsheet tabs with per-method permissions.
+
+---
+
+## Stack
+
+- **Python 3.12+** (tested on 3.13)
+- **Django 5.1** (`Django>=5.0,<5.2`) with **Django REST Framework**
+- **Django-Q2** for background tasks — uses the ORM as its broker, so no Redis is required
+- **SQLite** for development; swap the `DATABASES` setting for Postgres in production
+- **Gunicorn** for the production WSGI server
 
 ---
 
@@ -10,8 +20,10 @@
 |---|---|
 | **Two-surface auth** | JWT for developer management (Apps, API keys); API keys (`ffk_...`) for server-to-server storage calls |
 | **Pluggable providers** | Google Drive and Cloudinary built-in; add any backend by subclassing `BaseStorageProvider` |
+| **Per-app credentials** | No environment fallbacks — each App registers a complete credential set, validated before every provider call |
+| **Google Sheets API** | Expose public or private sheet tabs through managed endpoints with per-method permissions and optional anonymous reads |
 | **Async & sync uploads** | Queue small files for background upload (Django-Q2) or block and get the result in one round-trip |
-| **Direct upload** | FileForge issues a signed URL so large files go straight from the client to the provider — never touching your server |
+| **Direct upload** | FileForge returns a signed upload target (URL or form fields) so large files go straight from the client to the provider — never touching your server |
 | **Range-aware streaming** | `GET /api/files/{id}/stream/` proxies files in 5 MB chunks and honours `Range` headers for audio/video seeking |
 | **Folder support** | Organise files into hierarchical folders (Cloudinary and Google Drive) |
 | **Collection support** | Group related assets into collections (Cloudinary) |
@@ -28,13 +40,16 @@ git clone https://github.com/your-org/fileforge.git
 cd fileforge
 pip install -r requirements.txt
 
-# 2. Run migrations
+# 2. Run migrations and create the database-backed cache table
+#    (run.sh repeats these steps automatically)
 python manage.py migrate
+python manage.py createcachetable
 
-# 3. Start the service (migrates, starts Q2 worker, dev server on :5000)
+# 3. Start the service in one terminal (migrates, creates the cache table,
+#    starts the Q2 worker, and runs the dev server on :5000)
 ./run.sh
 
-# 4. Verify
+# 4. In another terminal, verify
 curl http://localhost:5000/api/health/
 ```
 
@@ -42,33 +57,41 @@ curl http://localhost:5000/api/health/
 { "status": "ok", "providers": ["cloudinary", "google_drive"] }
 ```
 
-### First integration (4 steps)
+`run.sh` performs the `migrate` and `createcachetable` steps itself, starts a Django-Q2 worker in the background, and launches `runserver` on `0.0.0.0:5000`.
+
+### First integration (5 steps)
 
 ```bash
-# Register a developer account
+# 1. Register a developer account
 curl -X POST http://localhost:5000/auth/register/ \
   -H "Content-Type: application/json" \
   -d '{"email":"you@example.com","password":"StrongPass1!","password_confirm":"StrongPass1!"}'
 
-# Get a JWT token
+# 2. Get a JWT token
 TOKEN=$(curl -s -X POST http://localhost:5000/auth/token/ \
   -H "Content-Type: application/json" \
   -d '{"email":"you@example.com","password":"StrongPass1!"}' | python -c "import sys,json; print(json.load(sys.stdin)['access'])")
 
-# Create an App and get its ID
+# 3. Create an App and get its ID
 APP_ID=$(curl -s -X POST http://localhost:5000/auth/apps/ \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"name":"My App"}' | python -c "import sys,json; print(json.load(sys.stdin)['id'])")
 
-# Create an API key — save raw_key immediately, it is shown only once
-curl -X POST http://localhost:5000/auth/apps/$APP_ID/keys/ \
+# 4. Create an API key — raw_key is shown only once, so capture it now
+RAW_KEY=$(curl -s -X POST http://localhost:5000/auth/apps/$APP_ID/keys/ \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name":"production"}'
+  -d '{"name":"production"}' | python -c "import sys,json; print(json.load(sys.stdin)['raw_key'])")
+
+# 5. Register that App's provider credentials (required — there is no environment fallback)
+curl -X POST http://localhost:5000/api/credentials/ \
+  -H "Authorization: Bearer $RAW_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"cloudinary","credentials":{"cloud_name":"my-cloud","api_key":"123","api_secret":"secret"}}'
 ```
 
-Use the returned `raw_key` (`ffk_...`) as `Authorization: Bearer <raw_key>` on all `/api/` storage calls.
+Use `RAW_KEY` (`ffk_...`) as `Authorization: Bearer <raw_key>` on all `/api/` storage calls. Provider-backed operations (upload, direct upload, rename, delete, stream, folders, collections) return `400` until a complete credential set exists for the App and provider.
 
 ---
 
@@ -76,17 +99,20 @@ Use the returned `raw_key` (`ffk_...`) as `Authorization: Bearer <raw_key>` on a
 
 ```
 fileforge/
-├── fileforge/                  # Django project (settings, URLs, WSGI/ASGI)
+├── fileforge/                  # Django project (settings, URLs, renderers, WSGI/ASGI)
 │   ├── settings.py
 │   ├── urls.py
-│   └── wsgi.py
+│   ├── renderers.py            # Read-only browsable API renderer
+│   ├── wsgi.py
+│   └── asgi.py
 ├── fileforge_auth/             # Management / control-plane app
 │   ├── models.py               # DeveloperUser, App, ApiKey
 │   ├── authentication.py       # ApiKeyAuthentication backend
 │   ├── permissions.py          # IsAuthenticatedApp, IsAuthenticatedDeveloper
-│   ├── serializers/            # Registration, profile, app, key serializers
-│   ├── views.py                # Register, me, apps, keys endpoints
-│   └── urls.py                 # Mounted at /auth/
+│   ├── serializers.py          # Registration, profile, app, key serializers
+│   ├── token_serializers.py    # JWT token response serializer
+│   ├── views.py                # Register, me, apps, keys
+│   └── urls.py                 # Mounted at /auth/ (imports provider-credential views)
 ├── storage/                    # Storage / data-plane app
 │   ├── models.py               # File, StorageCredential
 │   ├── providers/
@@ -98,12 +124,28 @@ fileforge/
 │   │   └── storage_manager.py  # Single orchestration entry point
 │   ├── tasks/
 │   │   └── file_tasks.py       # process_file_upload, cleanup_temp_files
+│   ├── management/commands/
+│   │   └── cleanup_temp.py     # Periodic temp-file cleanup command
 │   ├── utils/                  # Temp storage, upload-strategy helper
 │   ├── serializers.py
 │   ├── views.py                # DRF views mounted at /api/
 │   └── urls.py
+├── sheets/                     # Google Sheets app
+│   ├── models.py               # SheetEndpoint
+│   ├── serializers.py
+│   ├── services/
+│   │   └── sheets_manager.py   # Google Sheets read/write orchestration
+│   ├── throttles.py
+│   ├── views.py                # Management + data API views
+│   ├── urls.py                 # Data API mounted at /api/sheets/
+│   └── management_urls.py      # Management API under /auth/apps/{id}/sheets/
+├── templates/
+│   └── rest_framework/
+│       └── read_only_api.html  # Browser renderer without write forms
+├── docs/
+│   └── DOCUMENTATION.md        # Full API reference and architecture
 ├── manage.py
-├── run.sh                      # Dev launcher: migrate → qcluster → runserver
+├── run.sh                      # Dev launcher: migrate → createcachetable → qcluster → runserver
 └── requirements.txt
 ```
 
@@ -146,14 +188,18 @@ Authorization: Bearer ffk_xK3mAbc123...
 | Auth backend | `fileforge_auth/authentication.py` | Validates `Bearer ffk_...` tokens |
 | Permissions | `fileforge_auth/permissions.py` | `IsAuthenticatedApp` (API key), `IsAuthenticatedDeveloper` (JWT + `DeveloperUser` instance check) |
 | Auth views | `fileforge_auth/views.py` | Register, token, me, app CRUD, key management |
+| Renderers | `fileforge/renderers.py` | Read-only browsable API renderer (browser UI without write forms) |
 | Provider interface | `storage/providers/base.py` | `BaseStorageProvider` — strict contract all providers must satisfy |
 | Provider registry | `storage/providers/registry.py` | Name → class mapping; plugin-ready |
-| Built-in providers | `storage/providers/` | Google Drive (OAuth2 + service account) and Cloudinary |
-| Service layer | `storage/services/storage_manager.py` | Single entry point; views never call providers directly |
+| Built-in providers | `storage/providers/` | Google Drive (OAuth2 + service account) and Cloudinary; credentials validated per App |
+| Service layer | `storage/services/storage_manager.py` | Single entry point for storage operations; resolves and validates per-App credentials before routing to a provider |
 | Async tasks | `storage/tasks/file_tasks.py` | `process_file_upload`, `cleanup_temp_files` |
 | Utilities | `storage/utils/` | Disk temp storage; upload-strategy threshold helper |
 | Storage models | `storage/models.py` | `File`, `StorageCredential` |
-| Storage API | `storage/views.py`, `storage/urls.py` | DRF views mounted at `/api/` — require API key auth |
+| Storage API | `storage/views.py`, `storage/urls.py` | DRF views mounted at `/api/` — require API key auth; also hosts the JWT provider-credential views mounted under `/auth/apps/{id}/providers/` |
+| Sheets models | `sheets/models.py` | `SheetEndpoint` — per-App sheet configuration |
+| Sheets service | `sheets/services/sheets_manager.py` | Google Sheets read/write orchestration and service-account auth |
+| Sheets API | `sheets/views.py`, `sheets/urls.py`, `sheets/management_urls.py` | Management endpoints under `/auth/apps/{id}/sheets/`; data endpoints under `/api/sheets/` |
 
 ---
 
@@ -219,14 +265,20 @@ Host: localhost:5000
     "token_obtain": "/auth/token/",
     "token_refresh": "/auth/token/refresh/",
     "me": "/auth/me/",
+    "change_password": "/auth/me/change-password/",
     "apps": "/auth/apps/",
+    "app_detail": "/auth/apps/{id}/",
+    "app_keys": "/auth/apps/{id}/keys/",
+    "app_key_revoke": "/auth/apps/{id}/keys/{key_id}/revoke/",
     "files_list_create": "/api/files/",
     "file_detail": "/api/files/{id}/",
     "direct_upload_init": "/api/files/direct-upload/",
     "direct_upload_complete": "/api/files/direct-upload/complete/",
     "providers": "/api/providers/",
     "credentials": "/api/credentials/",
-    "health": "/api/health/"
+    "health": "/api/health/",
+    "sheets": "/api/sheets/{slug}/",
+    "sheet_management": "/auth/apps/{id}/sheets/"
   }
 }
 ```
@@ -279,8 +331,8 @@ Authorization: Bearer ffk_xK3mAbc123...
     "provider": "cloudinary",
     "credentials": {
       "cloud_name": "my-cloud",
-      "api_key": "123456789012345",
-      "api_secret": "••••••••••••••••••••••••"
+      "api_key": "***",
+      "api_secret": "***"
     },
     "is_default": true,
     "created_at": "2026-04-01T10:00:00Z",
@@ -318,8 +370,8 @@ HTTP/1.1 201 Created
   "provider": "cloudinary",
   "credentials": {
     "cloud_name": "my-cloud",
-    "api_key": "123456789012345",
-    "api_secret": "••••••••••••••••••••••••"
+    "api_key": "***",
+    "api_secret": "***"
   },
   "is_default": true,
   "created_at": "2026-04-01T10:00:00Z",
@@ -327,13 +379,13 @@ HTTP/1.1 201 Created
 }
 ```
 
-> Sensitive credential fields are masked in all responses. Send `"***"` for any field you want to leave unchanged on PATCH.
+> Sensitive credential fields (including `api_key`, `api_secret`, OAuth secrets, and service-account values) are masked as `"***"` in all responses. Send `"***"` for any field you want to leave unchanged on update. `is_default` is informational only — it never enables cross-App or environment fallback.
 
 ---
 
 #### `POST /api/files/` — Upload a file
 
-Files at or below the provider's sync threshold (default 5 MB) can use `mode: "async"` (default — returns 202 immediately, poll for result) or `mode: "sync"` (blocks until the upload completes, returns 200).
+Files at or below the provider's sync threshold (5 MB by default, 10 MB for Cloudinary) can use `mode: "async"` (default — returns 202 immediately, poll for result) or `mode: "sync"` (blocks until the upload completes, returns 200). Larger files must use the direct-upload flow.
 
 **Basic upload:**
 
@@ -791,7 +843,7 @@ formulas.
 1. Create `storage/providers/<name>.py` subclassing `BaseStorageProvider`:
 
 ```python
-from .base import BaseStorageProvider, UploadResult
+from .base import BaseStorageProvider, ProviderConfigurationError, UploadResult
 
 class MyProvider(BaseStorageProvider):
     name = "my_provider"
@@ -799,6 +851,14 @@ class MyProvider(BaseStorageProvider):
     supports_streaming = False
     supports_folders = False
     supports_collections = False
+
+    def validate_credentials(self):
+        # Called by StorageManager before every operation. Reject a missing
+        # or incomplete per-App credential set; never rely on env defaults.
+        if not self.credentials.get("api_token"):
+            raise ProviderConfigurationError(
+                "MyProvider requires an `api_token` credential for this app."
+            )
 
     def upload(self, file, path, *, content_type=None, size=None, folder=None, **kwargs):
         return UploadResult(provider_file_id="...", url="...")
@@ -822,6 +882,8 @@ class MyProvider(BaseStorageProvider):
 
 2. Register it in `storage/providers/registry.py` inside `register_default_providers()`.
 
+3. Store credentials per App via `POST /api/credentials/` (or the JWT-authenticated `/auth/apps/{id}/providers/` endpoint). There are no environment-level fallbacks; `StorageManager` validates the App's credential set before every provider call.
+
 No views, serializers, or services need to change.
 
 ---
@@ -841,6 +903,8 @@ No views, serializers, or services need to change.
 | `FILEFORGE_Q_SYNC` | `0` | Set to `1` to run background tasks synchronously (useful in tests). |
 | `JWT_ACCESS_MINUTES` | `30` | JWT access token lifetime. |
 | `JWT_REFRESH_DAYS` | `7` | JWT refresh token lifetime (rotation enabled). |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | *(unset)* | Google service-account key JSON. **Sheets module only** — not a storage fallback. |
+| `GOOGLE_SERVICE_ACCOUNT_FILE` | *(unset)* | Path to the Google service-account key JSON. **Sheets module only** — not a storage fallback. |
 | `SHEETS_CACHE_TTL` | `30` | Google Sheets row cache lifetime in seconds. |
 | `SHEETS_ANON_RATE` | `120/min` | Anonymous Sheets GET throttle. |
 | `SHEETS_KEY_RATE` | `600/min` | Keyed Sheets request throttle. |
@@ -848,35 +912,58 @@ No views, serializers, or services need to change.
 | `SHEETS_MAX_LIMIT` | `1000` | Maximum rows returned per page. |
 | `SHEETS_HTTP_TIMEOUT` | `10` | Public Google Sheets CSV HTTP timeout. |
 
-**Google Drive** (pick one auth mode):
+**Google Drive** — credentials are stored per app via `POST /api/credentials/` (pick one complete mode):
 
-| Variable | Mode |
+| Credential fields | Mode |
 |---|---|
-| `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` + `GOOGLE_REFRESH_TOKEN` | OAuth2 (personal Drive) |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_SERVICE_ACCOUNT_FILE` | Service account (Workspace / shared drives) |
-| `GOOGLE_DRIVE_FOLDER_ID` | Both — optional parent folder |
+| `oauth2_client_id` + `oauth2_client_secret` + `oauth2_refresh_token` | OAuth2 (personal Drive) |
+| `service_account_json` or `service_account_file` | Service account (Workspace / shared drives) |
+| `folder_id` | Both — optional parent folder |
 
-**Cloudinary** — pick one:
+**Cloudinary** — credentials are stored per app, not in environment variables:
 
-```bash
-CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
-# or individually:
-CLOUDINARY_CLOUD_NAME=...  CLOUDINARY_API_KEY=...  CLOUDINARY_API_SECRET=...
+```json
+{ "provider": "cloudinary", "credentials": { "url": "cloudinary://api_key:api_secret@cloud_name" } }
 ```
 
-Per-owner credential overrides stored via `POST /api/credentials/` always win over environment defaults.
+or `cloud_name` + `api_key` + `api_secret`. Partial credential sets are rejected.
+
+There are **no environment-level storage fallbacks**. Every App must register a complete credential set for each provider it uses; missing or incomplete credentials return `400`. The only Google environment variables read by the backend are `GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_SERVICE_ACCOUNT_FILE`, which are used by the Sheets module.
+
+### Google Drive provider notes
+
+- **Chunked/resumable uploads** — 5 MB chunks via `MediaIoBaseUpload(resumable=True)`.
+- **Range-aware streaming** — `GET /api/files/{id}/stream/` proxies the file in 5 MB chunks and honours `Range` headers, enabling seeking in audio/video players.
+- **Folder helper** — `find_or_create_folder(name, parent_id)` builds Drive folder hierarchies on demand.
+- **Capability advertisement** — `supports_streaming: true` is reported by `GET /api/providers/`.
+- Partial credential sets are rejected: provide all three OAuth2 keys, or a service account, plus an optional `folder_id`.
 
 ---
 
 ## Production Deployment
 
+A VM-style deployment is recommended so the Django-Q worker stays alive alongside the web server. Run migrations, create the database-backed cache table, start the Q cluster in the background, then serve the WSGI app with Gunicorn:
+
 ```bash
 python manage.py migrate --noinput
+python manage.py createcachetable
 python manage.py qcluster &
 exec gunicorn --bind 0.0.0.0:5000 --workers 2 fileforge.wsgi:application
 ```
 
-Set `DJANGO_DEBUG=0` and a strong `SECRET_KEY` before deploying. The server will refuse to start if `SECRET_KEY` is the insecure default when `DEBUG` is off.
+**Required environment variables**
+
+- `SECRET_KEY` — Django secret key (required; the server refuses to start with the insecure default when `DJANGO_DEBUG=0`).
+- `GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_SERVICE_ACCOUNT_FILE` — optional, Sheets module only.
+
+Set `DJANGO_DEBUG=0` in production and update `ALLOWED_HOSTS` / `CSRF_TRUSTED_ORIGINS` in `fileforge/settings.py` for your domain — non-debug mode currently pins them to the PythonAnywhere hostnames.
+
+Storage credentials are **not** environment variables. Each App must register a complete credential set via `POST /api/credentials/`:
+
+- **Google Drive** — OAuth2 (`oauth2_client_id` + `oauth2_client_secret` + `oauth2_refresh_token`) or service account (`service_account_json` / `service_account_file`), plus optional `folder_id`.
+- **Cloudinary** — `url`, or `cloud_name` + `api_key` + `api_secret`.
+
+Optional tunables are listed in [Configuration](#configuration).
 
 ---
 
@@ -884,7 +971,7 @@ Set `DJANGO_DEBUG=0` and a strong `SECRET_KEY` before deploying. The server will
 
 1. Fork the repository and create a feature branch.
 2. Follow the existing code style — DRF views with explicit `authentication_classes` and `permission_classes` on every view.
-3. Add or update tests in `fileforge_auth/tests.py` / `storage/tests.py`.
+3. Add or update tests in `fileforge_auth/tests.py`, `storage/tests.py`, or `sheets/tests.py`.
 4. Open a pull request describing what changed and why.
 
-See [DOCUMENTATION.md](./DOCUMENTATION.md) for the full API reference, provider guide, and architecture details.
+See [docs/DOCUMENTATION.md](./docs/DOCUMENTATION.md) for the full API reference, provider guide, and architecture details.

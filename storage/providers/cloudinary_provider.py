@@ -72,6 +72,36 @@ class CloudinaryProvider(BaseStorageProvider):
         self._api_secret: str = ""
         self._http: PoolManager | ProxyManager | None = None  # built lazily
 
+    def validate_credentials(self) -> None:
+        """Require either a valid ``url`` or the full triple of keys.
+
+        Partial sets are rejected so a missing secret can never be silently
+        filled in from environment defaults.
+        """
+        url = (self.credentials.get("url") or "").strip()
+        if url:
+            try:
+                self._parse_cloudinary_url(url)
+            except (AttributeError, ValueError):
+                raise ProviderConfigurationError(
+                    "Cloudinary `url` credential for this app is malformed; "
+                    "expected cloudinary://api_key:api_secret@cloud_name."
+                ) from None
+            return
+
+        required = ("cloud_name", "api_key", "api_secret")
+        missing = [
+            key
+            for key in required
+            if not str(self.credentials.get(key) or "").strip()
+        ]
+        if missing:
+            raise ProviderConfigurationError(
+                "Cloudinary credentials for this app are incomplete; missing: "
+                f"{', '.join(missing)}. Provide cloud_name, api_key and api_secret "
+                "(or a cloudinary:// url)."
+            )
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------

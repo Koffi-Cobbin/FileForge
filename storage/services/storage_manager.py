@@ -4,15 +4,14 @@ Views and tasks must talk to this module instead of importing providers
 directly. The manager is responsible for:
 
   * Resolving the provider class from the registry.
-  * Merging environment-level credentials with per-owner credentials stored
-    in :class:`StorageCredential`.
-  * Instantiating the provider and routing the call.
+  * Loading the requesting app's credentials from :class:`StorageCredential`
+    (never falling back to environment-level credentials).
+  * Instantiating the provider, validating its credential set, and routing
+    the call.
 """
 from __future__ import annotations
 
 from typing import Any, BinaryIO, Generator, Mapping
-
-from django.conf import settings
 
 from ..models import StorageCredential
 from ..providers import (
@@ -27,27 +26,38 @@ from ..providers import (
 def _resolve_credentials(
     provider: str, owner: str | None
 ) -> dict[str, Any]:
-    """Merge env defaults with the owner's stored credentials.
+    """Return the credentials *owner* registered for *provider*.
 
-    Owner credentials win over env defaults. Empty-string / ``None`` values
-    in either source are dropped so missing keys fall back as expected.
+    FileForge is strictly bring-your-own-credentials: environment-level
+    credentials are never used as a fallback for an app's storage calls.
+    Every app must register a complete credential set through the
+    credentials API; a missing or empty set is a configuration error.
     """
-    env_defaults = (
-        getattr(settings, "FILEFORGE_PROVIDER_ENV_CREDENTIALS", {}) or {}
-    ).get(provider, {}) or {}
-    merged: dict[str, Any] = {
-        k: v for k, v in env_defaults.items() if v not in (None, "")
+    if not owner:
+        raise ProviderConfigurationError(
+            f"Cannot resolve {provider!r} credentials: the request is not "
+            "associated with an app owner."
+        )
+
+    try:
+        cred = StorageCredential.objects.get(owner=owner, provider=provider)
+    except StorageCredential.DoesNotExist:
+        raise ProviderConfigurationError(
+            f"No {provider!r} credentials are configured for this app. "
+            "Register them via POST /api/credentials/ before using this provider."
+        ) from None
+
+    creds = {
+        k: v
+        for k, v in (cred.credentials or {}).items()
+        if v not in (None, "")
     }
-    if owner:
-        try:
-            cred = StorageCredential.objects.get(owner=owner, provider=provider)
-        except StorageCredential.DoesNotExist:
-            cred = None
-        if cred:
-            for k, v in (cred.credentials or {}).items():
-                if v not in (None, ""):
-                    merged[k] = v
-    return merged
+    if not creds:
+        raise ProviderConfigurationError(
+            f"No {provider!r} credentials are configured for this app. "
+            "Register them via POST /api/credentials/ before using this provider."
+        )
+    return creds
 
 
 def _build_provider(
@@ -60,7 +70,9 @@ def _build_provider(
         )
     creds = _resolve_credentials(provider, owner)
     provider_cls = registry.get(provider)
-    return provider_cls(credentials=creds)
+    instance = provider_cls(credentials=creds)
+    instance.validate_credentials()
+    return instance
 
 
 class StorageManager:
@@ -86,6 +98,17 @@ class StorageManager:
     @staticmethod
     def has_provider(name: str) -> bool:
         return name in registry
+
+    @staticmethod
+    def check_credentials(provider: str, owner: str | None = None) -> None:
+        """Validate *owner*'s credential set for *provider* without calling it.
+
+        Raises :class:`ProviderConfigurationError` when the app has no stored
+        credentials, the stored set is incomplete, or the provider does not
+        exist. No network I/O is performed. Environment defaults are never
+        consulted, so this method is the fail-fast guard for uploads.
+        """
+        _build_provider(provider, owner)
 
     # ------------------------------------------------------------------
     # Operations

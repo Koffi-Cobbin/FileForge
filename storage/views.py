@@ -140,6 +140,18 @@ class FileListCreateView(APIView):
             or getattr(upload, "name", "upload")
         )
 
+        # Fail fast when the app has no complete credential set for this
+        # provider. Otherwise an async upload would be queued and only fail
+        # later in the background worker.
+        try:
+            StorageManager.check_credentials(provider, owner)
+        except (
+            ProviderError,
+            ProviderConfigurationError,
+            ProviderUnsupportedOperation,
+        ) as exc:
+            return _provider_error_response(exc)
+
         max_upload = int(
             getattr(settings, "FILEFORGE_MAX_UPLOAD_SIZE", 100 * 1024 * 1024)
         )

@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+from pathlib import Path
 from typing import Any, BinaryIO, Generator, Mapping
 
 from .base import (
@@ -49,6 +50,79 @@ class GoogleDriveProvider(BaseStorageProvider):
     def __init__(self, credentials: Mapping[str, Any] | None = None) -> None:
         super().__init__(credentials)
         self._service = None  # lazy-initialised
+
+    _OAUTH2_KEYS = (
+        "oauth2_client_id",
+        "oauth2_client_secret",
+        "oauth2_refresh_token",
+    )
+
+    def validate_credentials(self) -> None:
+        """Require a complete OAuth2 set or a valid service account.
+
+        Partial OAuth2 credentials are rejected: a caller must provide all
+        three OAuth2 keys, or a service account, but never rely on a mix of
+        supplied and missing keys.
+        """
+        oauth_present = [k for k in self._OAUTH2_KEYS if self.credentials.get(k)]
+        if len(oauth_present) == len(self._OAUTH2_KEYS):
+            return
+
+        sa_json = self.credentials.get("service_account_json")
+        if sa_json:
+            self._validate_service_account_json(sa_json)
+            return
+
+        sa_file = self.credentials.get("service_account_file")
+        if sa_file:
+            self._validate_service_account_file(sa_file)
+            return
+
+        if oauth_present:
+            missing = [k for k in self._OAUTH2_KEYS if k not in oauth_present]
+            raise ProviderConfigurationError(
+                "Google Drive OAuth2 credentials for this app are incomplete; "
+                f"missing: {', '.join(missing)}. Provide all three OAuth2 keys "
+                "(oauth2_client_id, oauth2_client_secret, oauth2_refresh_token), "
+                "or a service account (service_account_json / service_account_file)."
+            )
+
+        raise ProviderConfigurationError(
+            "No usable Google Drive credentials are configured for this app. "
+            "Provide OAuth2 credentials (oauth2_client_id, oauth2_client_secret, "
+            "oauth2_refresh_token) or a service account "
+            "(service_account_json / service_account_file)."
+        )
+
+    @staticmethod
+    def _validate_service_account_json(raw: Any) -> None:
+        if isinstance(raw, dict):
+            info = raw
+        else:
+            try:
+                info = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise ProviderConfigurationError(
+                    "Google Drive service_account_json for this app is not valid JSON."
+                ) from exc
+        if not isinstance(info, dict):
+            raise ProviderConfigurationError(
+                "Google Drive service_account_json for this app must be a JSON object."
+            )
+
+    @staticmethod
+    def _validate_service_account_file(path: Any) -> None:
+        try:
+            info = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError) as exc:
+            raise ProviderConfigurationError(
+                "Google Drive service_account_file for this app could not be read "
+                "as a JSON key file."
+            ) from exc
+        if not isinstance(info, dict):
+            raise ProviderConfigurationError(
+                "Google Drive service_account_file for this app must contain a JSON object."
+            )
 
     # ------------------------------------------------------------------
     # Auth helpers
