@@ -613,10 +613,13 @@ class SheetsDataTests(APITestCase):
         "sheets.views.SheetsManager.read_endpoint",
         return_value=(["Name"], [{"_id": 2, "Name": "Ada"}]),
     )
-    def test_browser_accept_returns_json_not_html_forms(self, _read):
-        """The data plane must not serve DRF's browsable HTML forms: writes
-        need an Authorization header the rendered form cannot send, so the
-        forms imply an access path that always fails with 401."""
+    def test_browser_accept_returns_read_only_html_without_forms(self, _read):
+        """Browsers should get the readable DRF page, but no forms.
+
+        Writes need an Authorization header the rendered form cannot send, so
+        the forms imply an access path that always fails with 401.  The page
+        itself is useful documentation and should still show the response.
+        """
         response = self.client.get(
             "/api/sheets/people/",
             HTTP_ACCEPT=(
@@ -625,9 +628,24 @@ class SheetsDataTests(APITestCase):
             ),
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn("application/json", response["Content-Type"])
-        self.assertNotIn("text/html", response["Content-Type"])
+        self.assertIn("text/html", response["Content-Type"])
+        self.assertIn(b"<html", response.content)
+        self.assertIn(b"Ada", response.content)
         self.assertNotIn(b"<form", response.content)
+        self.assertNotIn(b"Raw data", response.content)
+
+    @patch(
+        "sheets.views.SheetsManager.read_endpoint",
+        return_value=(["Name"], [{"_id": 2, "Name": "Ada"}]),
+    )
+    def test_json_accept_returns_json(self, _read):
+        response = self.client.get(
+            "/api/sheets/people/",
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("application/json", response["Content-Type"])
+        self.assertEqual(response.data["count"], 1)
 
     @patch("sheets.views.SheetsManager.read_endpoint")
     def test_google_error_mapping(self, read_endpoint):

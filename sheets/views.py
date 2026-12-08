@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
+from fileforge.renderers import ReadOnlyBrowsableAPIRenderer
 from fileforge_auth.authentication import ApiKeyAuthentication
 from fileforge_auth.models import ApiKey, App
 from fileforge_auth.permissions import IsAuthenticatedDeveloper
@@ -214,11 +215,10 @@ class SheetServiceAccountView(APIView):
 class SheetDataView(APIView):
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [AllowAny]
-    # Data plane only: render JSON for every client, including browsers.
-    # Without this, DRF's BrowsableAPIRenderer serves an HTML page with
-    # POST/PUT/DELETE forms for an endpoint that writes require an
-    # ``Authorization: Bearer ffk_...`` header the form cannot send.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
     throttle_classes = [
         SheetsAnonThrottle,
         SheetsKeyThrottle,

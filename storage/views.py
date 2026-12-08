@@ -23,6 +23,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
+from fileforge.renderers import ReadOnlyBrowsableAPIRenderer
 from fileforge_auth.authentication import ApiKeyAuthentication
 from fileforge_auth.models import ApiKey, App
 from fileforge_auth.permissions import IsAuthenticatedApp, IsAuthenticatedDeveloper
@@ -104,10 +105,10 @@ class FileListCreateView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def get(self, request):
@@ -229,10 +230,10 @@ class FileDetailView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def _get_file(self, request, pk):
         owner = _resolve_owner(request)
@@ -285,10 +286,10 @@ class DirectUploadInitView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def post(self, request):
         serializer = DirectUploadInitSerializer(data=request.data)
@@ -344,10 +345,10 @@ class DirectUploadCompleteView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def post(self, request):
         serializer = DirectUploadCompleteSerializer(data=request.data)
@@ -399,10 +400,10 @@ class ProviderListView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def get(self, request):
         return Response({"providers": StorageManager.list_providers()})
@@ -411,10 +412,10 @@ class ProviderListView(APIView):
 class StorageCredentialListCreateView(generics.ListCreateAPIView):
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
     serializer_class = StorageCredentialSerializer
 
     def get_queryset(self):
@@ -436,10 +437,10 @@ class StorageCredentialListCreateView(generics.ListCreateAPIView):
 class StorageCredentialDetailView(generics.RetrieveUpdateDestroyAPIView):
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
     serializer_class = StorageCredentialSerializer
 
     def get_queryset(self):
@@ -451,7 +452,7 @@ class HealthView(APIView):
 
     authentication_classes = []
     permission_classes = []
-    renderer_classes = [JSONRenderer]
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def get(self, request):
         return Response({"status": "ok", "providers": registry.names()})
@@ -469,10 +470,10 @@ class FileStreamView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def get(self, request, pk):
         owner = _resolve_owner(request)
@@ -543,10 +544,10 @@ class FolderListCreateView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def get(self, request):
         provider = request.query_params.get("provider", "cloudinary")
@@ -583,10 +584,10 @@ class FolderDetailView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def delete(self, request, path):
         provider = request.query_params.get("provider", "cloudinary")
@@ -614,10 +615,10 @@ class CollectionListCreateView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def get(self, request):
         provider = request.query_params.get("provider", "cloudinary")
@@ -656,10 +657,10 @@ class CollectionDetailView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def get(self, request, collection_id):
         provider = request.query_params.get("provider", "cloudinary")
@@ -692,10 +693,10 @@ class CollectionAssetsView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
-    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
-    # browsable renderer would serve forms that cannot send the required
-    # ``Authorization: Bearer ffk_...`` header.
-    renderer_classes = [JSONRenderer]
+    # Browser visits get a read-only browsable page; API clients still get
+    # JSON. The page omits forms because writes require an Authorization
+    # header a plain HTML form cannot send.
+    renderer_classes = [JSONRenderer, ReadOnlyBrowsableAPIRenderer]
 
     def post(self, request, collection_id):
         serializer = CollectionAssetsSerializer(data=request.data)
