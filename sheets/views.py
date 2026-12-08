@@ -10,6 +10,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.exceptions import MethodNotAllowed
 from rest_framework.permissions import AllowAny
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
@@ -213,6 +214,11 @@ class SheetServiceAccountView(APIView):
 class SheetDataView(APIView):
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [AllowAny]
+    # Data plane only: render JSON for every client, including browsers.
+    # Without this, DRF's BrowsableAPIRenderer serves an HTML page with
+    # POST/PUT/DELETE forms for an endpoint that writes require an
+    # ``Authorization: Bearer ffk_...`` header the form cannot send.
+    renderer_classes = [JSONRenderer]
     throttle_classes = [
         SheetsAnonThrottle,
         SheetsKeyThrottle,
@@ -256,6 +262,18 @@ class SheetDataView(APIView):
             "PUT": endpoint.allow_put,
             "DELETE": endpoint.allow_delete,
         }.get(method, False)
+
+    @property
+    def default_response_headers(self):
+        # DRF's default ``Allow`` header lists every method the view
+        # implements (get/post/put/delete/head/options) and finalize_response
+        # copies it over any header set in handle_exception(). The Sheets
+        # contract requires the 405 ``Allow`` header to list only the methods
+        # enabled on the endpoint, which handle_exception() sets. Drop the
+        # default so it does not clobber that value.
+        headers = super().default_response_headers
+        headers.pop("Allow", None)
+        return headers
 
     def initial(self, request, *args, **kwargs):
         # Enforce the method flag before authentication so the documented

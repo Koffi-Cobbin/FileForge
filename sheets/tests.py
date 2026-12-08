@@ -353,6 +353,11 @@ class SheetsDataTests(APITestCase):
     def auth(self, raw_key):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_key}")
 
+    @staticmethod
+    def _allow_methods(response):
+        """Parse an Allow header into a set of method names."""
+        return {m.strip() for m in response.get("Allow", "").split(",") if m.strip()}
+
     @patch("sheets.views.SheetsManager.read_endpoint")
     def test_public_get_pagination_and_filter(self, read_endpoint):
         read_endpoint.return_value = (
@@ -559,7 +564,70 @@ class SheetsDataTests(APITestCase):
             "/api/sheets/people/", {"Name": "Ada"}, format="json"
         )
         self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
-        self.assertIn("POST", response.get("Allow", ""))
+        allow = response.get("Allow", "")
+        # Only the methods enabled on the endpoint may be advertised.
+        self.assertIn("GET", allow)
+        self.assertNotIn("POST", allow)
+
+    def test_405_allow_header_lists_exactly_enabled_methods(self):
+        """Regression: DRF's default Allow header lists every method the view
+        implements (including HEAD/OPTIONS) and finalize_response overwrites the
+        endpoint-specific value set in handle_exception(). A 405 must advertise
+        exactly the methods enabled on the endpoint, in canonical order.
+
+        Disabling each flag in turn proves the header tracks all four flags
+        rather than matching one hand-tuned scenario, and the explicit HEAD/
+        OPTIONS checks pin the original failure mode.
+        """
+        order = ["GET", "POST", "PUT", "DELETE"]
+        calls = {
+            "GET": lambda: self.client.get("/api/sheets/people/"),
+            "POST": lambda: self.client.post("/api/sheets/people/", {}, format="json"),
+            "PUT": lambda: self.client.put("/api/sheets/people/", {}, format="json"),
+            "DELETE": lambda: self.client.delete("/api/sheets/people/"),
+        }
+
+        for disabled in order:
+            enabled = [m for m in order if m != disabled]
+            for flag in order:
+                setattr(self.endpoint, f"allow_{flag.lower()}", flag != disabled)
+            self.endpoint.save(
+                update_fields=[f"allow_{m.lower()}" for m in order]
+            )
+
+            with self.subTest(disabled=disabled):
+                response = calls[disabled]()
+                self.assertEqual(
+                    response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED
+                )
+                allow = self._allow_methods(response)
+                # Exact set: nothing missing, nothing extra.
+                self.assertEqual(allow, set(enabled))
+                # Pin the specific leak the view used to have.
+                self.assertNotIn("HEAD", allow)
+                self.assertNotIn("OPTIONS", allow)
+                # Canonical ordering from _enabled_methods.
+                self.assertEqual(response.get("Allow"), ", ".join(enabled))
+
+    @patch(
+        "sheets.views.SheetsManager.read_endpoint",
+        return_value=(["Name"], [{"_id": 2, "Name": "Ada"}]),
+    )
+    def test_browser_accept_returns_json_not_html_forms(self, _read):
+        """The data plane must not serve DRF's browsable HTML forms: writes
+        need an Authorization header the rendered form cannot send, so the
+        forms imply an access path that always fails with 401."""
+        response = self.client.get(
+            "/api/sheets/people/",
+            HTTP_ACCEPT=(
+                "text/html,application/xhtml+xml,application/xml;q=0.9,"
+                "image/avif,image/webp,*/*;q=0.8"
+            ),
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("application/json", response["Content-Type"])
+        self.assertNotIn("text/html", response["Content-Type"])
+        self.assertNotIn(b"<form", response.content)
 
     @patch("sheets.views.SheetsManager.read_endpoint")
     def test_google_error_mapping(self, read_endpoint):

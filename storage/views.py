@@ -18,6 +18,7 @@ from django.shortcuts import get_object_or_404
 from django_q.tasks import async_task
 from rest_framework import generics, status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
@@ -103,6 +104,10 @@ class FileListCreateView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def get(self, request):
@@ -224,6 +229,10 @@ class FileDetailView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def _get_file(self, request, pk):
         owner = _resolve_owner(request)
@@ -276,6 +285,10 @@ class DirectUploadInitView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def post(self, request):
         serializer = DirectUploadInitSerializer(data=request.data)
@@ -331,6 +344,10 @@ class DirectUploadCompleteView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def post(self, request):
         serializer = DirectUploadCompleteSerializer(data=request.data)
@@ -382,6 +399,10 @@ class ProviderListView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def get(self, request):
         return Response({"providers": StorageManager.list_providers()})
@@ -390,6 +411,10 @@ class ProviderListView(APIView):
 class StorageCredentialListCreateView(generics.ListCreateAPIView):
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
     serializer_class = StorageCredentialSerializer
 
     def get_queryset(self):
@@ -411,6 +436,10 @@ class StorageCredentialListCreateView(generics.ListCreateAPIView):
 class StorageCredentialDetailView(generics.RetrieveUpdateDestroyAPIView):
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
     serializer_class = StorageCredentialSerializer
 
     def get_queryset(self):
@@ -422,6 +451,7 @@ class HealthView(APIView):
 
     authentication_classes = []
     permission_classes = []
+    renderer_classes = [JSONRenderer]
 
     def get(self, request):
         return Response({"status": "ok", "providers": registry.names()})
@@ -439,6 +469,10 @@ class FileStreamView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def get(self, request, pk):
         owner = _resolve_owner(request)
@@ -509,6 +543,10 @@ class FolderListCreateView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def get(self, request):
         provider = request.query_params.get("provider", "cloudinary")
@@ -545,6 +583,10 @@ class FolderDetailView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def delete(self, request, path):
         provider = request.query_params.get("provider", "cloudinary")
@@ -572,6 +614,10 @@ class CollectionListCreateView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def get(self, request):
         provider = request.query_params.get("provider", "cloudinary")
@@ -610,6 +656,10 @@ class CollectionDetailView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def get(self, request, collection_id):
         provider = request.query_params.get("provider", "cloudinary")
@@ -642,6 +692,10 @@ class CollectionAssetsView(APIView):
 
     authentication_classes = [ApiKeyAuthentication]
     permission_classes = [IsAuthenticatedApp]
+    # Data plane is JSON-only: it is consumed server-to-server, and DRF's
+    # browsable renderer would serve forms that cannot send the required
+    # ``Authorization: Bearer ffk_...`` header.
+    renderer_classes = [JSONRenderer]
 
     def post(self, request, collection_id):
         serializer = CollectionAssetsSerializer(data=request.data)
