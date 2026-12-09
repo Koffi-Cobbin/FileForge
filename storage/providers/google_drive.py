@@ -231,14 +231,15 @@ class GoogleDriveProvider(BaseStorageProvider):
     # Folder utilities (adapted from MuseWave-Backend folder_manager)
     # ------------------------------------------------------------------
 
-    def find_or_create_folder(self, name: str, parent_id: str) -> str:
-        """Return the Drive folder ID for *name* inside *parent_id*.
+    @staticmethod
+    def _escape_query_value(value: str) -> str:
+        """Escape a value for use inside a Drive API ``q`` query string."""
+        return value.replace("\\", "\\\\").replace("'", "\\'")
 
-        Creates the folder if it does not already exist.  Adapted from
-        MuseWave-Backend's ``folder_manager._find_or_create_folder``.
-        """
+    def _find_folder(self, name: str, parent_id: str) -> dict[str, Any] | None:
+        """Return metadata for the folder *name* inside *parent_id*, if any."""
         service = self._build_service()
-        safe_name = name.replace("'", "\\'")
+        safe_name = self._escape_query_value(name)
         query = (
             f"mimeType='application/vnd.google-apps.folder' "
             f"and name='{safe_name}' "
@@ -248,23 +249,44 @@ class GoogleDriveProvider(BaseStorageProvider):
         try:
             results = (
                 service.files()
-                .list(q=query, fields="files(id, name)", spaces="drive")
+                .list(
+                    q=query,
+                    fields="files(id, name, createdTime, modifiedTime)",
+                    spaces="drive",
+                    pageSize=1000,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
                 .execute()
             )
         except Exception as exc:
             raise ProviderError(f"Google Drive folder search failed: {exc}") from exc
 
         files = results.get("files", [])
-        if files:
-            return files[0]["id"]
+        return files[0] if files else None
 
+    def find_or_create_folder(self, name: str, parent_id: str) -> str:
+        """Return the Drive folder ID for *name* inside *parent_id*.
+
+        Creates the folder if it does not already exist.  Adapted from
+        MuseWave-Backend's ``folder_manager._find_or_create_folder``.
+        """
+        existing = self._find_folder(name, parent_id)
+        if existing is not None:
+            return existing["id"]
+
+        service = self._build_service()
         metadata = {
             "name": name,
             "mimeType": "application/vnd.google-apps.folder",
             "parents": [parent_id],
         }
         try:
-            folder = service.files().create(body=metadata, fields="id").execute()
+            folder = (
+                service.files()
+                .create(body=metadata, fields="id", supportsAllDrives=True)
+                .execute()
+            )
         except Exception as exc:
             raise ProviderError(f"Google Drive folder creation failed: {exc}") from exc
 
@@ -273,6 +295,129 @@ class GoogleDriveProvider(BaseStorageProvider):
             name, folder["id"], parent_id,
         )
         return folder["id"]
+
+    def _get_folder_metadata(self, folder_id: str) -> dict[str, Any]:
+        service = self._build_service()
+        try:
+            return (
+                service.files()
+                .get(
+                    fileId=folder_id,
+                    fields="id, name, createdTime, modifiedTime",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception as exc:
+            raise ProviderError(
+                f"Google Drive folder metadata fetch failed: {exc}"
+            ) from exc
+
+    def _resolve_folder_path(
+        self, path: str, *, create: bool = False
+    ) -> tuple[str, str]:
+        """Resolve a folder path relative to the configured root folder.
+
+        Returns ``(folder_id, normalized_path)``.  When *create* is true,
+        missing intermediate folders are created.  When false, a missing
+        folder raises :class:`ProviderError`.
+        """
+        normalized = (path or "").strip("/")
+        if not normalized:
+            return self._folder_id() or "root", ""
+
+        parent_id = self._folder_id() or "root"
+        for part in normalized.split("/"):
+            if not part:
+                continue
+            if create:
+                parent_id = self.find_or_create_folder(part, parent_id)
+            else:
+                folder = self._find_folder(part, parent_id)
+                if folder is None:
+                    raise ProviderError(
+                        f"Google Drive folder not found: {normalized}"
+                    )
+                parent_id = folder["id"]
+        return parent_id, normalized
+
+    # ------------------------------------------------------------------
+    # Folder operations
+    # ------------------------------------------------------------------
+
+    def list_folders(self, path: str = "", **kwargs: Any) -> list[dict[str, Any]]:
+        """List child folders under *path* relative to the configured root."""
+        parent_id, normalized = self._resolve_folder_path(path)
+        service = self._build_service()
+        query = (
+            "mimeType='application/vnd.google-apps.folder' "
+            f"and '{parent_id}' in parents "
+            "and trashed=false"
+        )
+        try:
+            results = (
+                service.files()
+                .list(
+                    q=query,
+                    fields="files(id, name, createdTime, modifiedTime)",
+                    spaces="drive",
+                    orderBy="name",
+                    pageSize=1000,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception as exc:
+            raise ProviderError(f"Google Drive folder listing failed: {exc}") from exc
+
+        folders = []
+        for item in results.get("files", []):
+            name = item.get("name", "")
+            folders.append(
+                {
+                    "name": name,
+                    "path": f"{normalized}/{name}" if normalized else name,
+                    "created_at": item.get("createdTime"),
+                    "updated_at": item.get("modifiedTime"),
+                }
+            )
+        return folders
+
+    def create_folder(self, path: str, **kwargs: Any) -> dict[str, Any]:
+        """Create *path* (including missing parents) under the configured root."""
+        normalized = (path or "").strip("/")
+        if not normalized:
+            raise ProviderError("Google Drive folder path must not be empty.")
+
+        folder_id, normalized = self._resolve_folder_path(normalized, create=True)
+        metadata = self._get_folder_metadata(folder_id)
+        return {
+            "name": metadata.get("name", normalized.split("/")[-1]),
+            "path": normalized,
+            "created_at": metadata.get("createdTime"),
+            "updated_at": metadata.get("modifiedTime"),
+        }
+
+    def delete_folder(self, path: str, **kwargs: Any) -> None:
+        """Permanently delete the folder at *path* and its contents."""
+        normalized = (path or "").strip("/")
+        if not normalized:
+            raise ProviderError("Google Drive folder path must not be empty.")
+
+        folder_id, _ = self._resolve_folder_path(normalized)
+        service = self._build_service()
+        try:
+            service.files().delete(
+                fileId=folder_id, supportsAllDrives=True
+            ).execute()
+        except Exception as exc:
+            raise ProviderError(
+                f"Google Drive folder deletion failed: {exc}"
+            ) from exc
+        logger.info(
+            "Google Drive: deleted folder '%s' (id=%s)", normalized, folder_id
+        )
 
     # ------------------------------------------------------------------
     # Core CRUD
