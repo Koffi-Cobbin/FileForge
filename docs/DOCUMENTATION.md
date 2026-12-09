@@ -1220,7 +1220,7 @@ Use this mode for Google Workspace or when you need to upload into a shared driv
 
 **Upload behaviour**
 
-All uploads use 5 MB resumable chunks (MediaIoBaseUpload resumable=True), matching the behaviour of the MuseWave-Backend implementation. This makes large file uploads reliable and restartable.
+All uploads use 5 MB resumable chunks over Google's Drive REST API through a `requests`-based authorized session. This keeps large file uploads reliable and restartable, and works through the PythonAnywhere free-tier proxy (which `httplib2`/`googleapiclient` cannot use).
 
 **Streaming**
 

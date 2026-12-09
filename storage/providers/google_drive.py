@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 _SCOPES = ["https://www.googleapis.com/auth/drive"]
 _CHUNK_SIZE = 5 * 1024 * 1024  # 5 MB — matches MuseWave default
 _DRIVE_API = "https://www.googleapis.com/drive/v3"
+_DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files"
 
 
 class GoogleDriveProvider(BaseStorageProvider):
@@ -50,7 +51,6 @@ class GoogleDriveProvider(BaseStorageProvider):
 
     def __init__(self, credentials: Mapping[str, Any] | None = None) -> None:
         super().__init__(credentials)
-        self._service = None  # lazy-initialised
         self._session = None  # lazy-initialised requests session
 
     _OAUTH2_KEYS = (
@@ -130,41 +130,12 @@ class GoogleDriveProvider(BaseStorageProvider):
     # Auth helpers
     # ------------------------------------------------------------------
 
-    def _build_service(self):
-        """Return a cached Drive API client, building it on first call.
-
-        Tries OAuth2 refresh-token credentials first, then falls back to
-        service-account credentials.
-        """
-        if self._service is not None:
-            return self._service
-
-        try:
-            from googleapiclient.discovery import build
-        except ImportError as exc:
-            raise ProviderConfigurationError(
-                "google-api-python-client is not installed"
-            ) from exc
-
-        creds = self._build_oauth2_credentials() or self._build_service_account_credentials()
-        if creds is None:
-            raise ProviderConfigurationError(
-                "Google Drive provider requires OAuth2 credentials "
-                "(oauth2_client_id / oauth2_client_secret / oauth2_refresh_token) "
-                "or service-account credentials "
-                "(service_account_json or service_account_file)."
-            )
-
-        self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
-        return self._service
-
     def _authorized_session(self):
         """Return a cached ``requests``-based Drive session.
 
-        ``googleapiclient`` uses ``httplib2`` by default, which cannot reach
-        the internet through the PythonAnywhere outbound proxy on free
-        accounts.  ``google-auth``'s ``AuthorizedSession`` uses ``requests``,
-        which does honour the proxy, so folder operations use it instead.
+        Google's ``httplib2`` transport cannot reach the internet through the
+        PythonAnywhere outbound proxy on free accounts.  ``google-auth``'s
+        ``AuthorizedSession`` uses ``requests``, which does honour the proxy.
         """
         if self._session is not None:
             return self._session
@@ -188,13 +159,21 @@ class GoogleDriveProvider(BaseStorageProvider):
         self._session = AuthorizedSession(creds)
         return self._session
 
-    def _drive_request(self, method: str, path: str, *, label: str, **kwargs: Any):
+    def _drive_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        label: str,
+        timeout: int = 30,
+        **kwargs: Any,
+    ):
         """Issue a Drive REST request through the requests-based session."""
         try:
             response = self._authorized_session().request(
                 method,
                 f"{_DRIVE_API}{path}",
-                timeout=30,
+                timeout=timeout,
                 **kwargs,
             )
             response.raise_for_status()
@@ -203,6 +182,149 @@ class GoogleDriveProvider(BaseStorageProvider):
         except Exception as exc:
             raise ProviderError(f"Google Drive {label} failed: {exc}") from exc
         return response
+
+    @staticmethod
+    def _prepare_file(file: BinaryIO, size: int | None) -> tuple[BinaryIO, int]:
+        """Return a file positioned at 0 plus its total byte size."""
+        if size is None and hasattr(file, "seek") and hasattr(file, "tell"):
+            try:
+                file.seek(0, 2)
+                size = file.tell()
+                file.seek(0)
+            except (OSError, ValueError):
+                size = None
+
+        if size is None:
+            data = file.read()
+            file = io.BytesIO(data)
+            size = len(data)
+
+        try:
+            file.seek(0)
+        except (AttributeError, OSError, ValueError):
+            pass
+        return file, int(size)
+
+    def _start_resumable_session(
+        self,
+        *,
+        metadata: Mapping[str, Any],
+        content_type: str,
+        size: int | None,
+        file_id: str | None = None,
+    ) -> str:
+        """Create a Drive resumable-upload session and return its URL."""
+        method = "PATCH" if file_id else "POST"
+        path = f"/{file_id}" if file_id else ""
+        headers = {"X-Upload-Content-Type": content_type}
+        if size is not None:
+            headers["X-Upload-Content-Length"] = str(size)
+        try:
+            response = self._authorized_session().request(
+                method,
+                f"{_DRIVE_UPLOAD_API}{path}",
+                params={
+                    "uploadType": "resumable",
+                    "supportsAllDrives": "true",
+                    "fields": (
+                        "id, name, size, mimeType, webViewLink, webContentLink"
+                    ),
+                },
+                json=metadata,
+                headers=headers,
+                timeout=60,
+            )
+            response.raise_for_status()
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(
+                f"Google Drive upload session failed: {exc}"
+            ) from exc
+
+        session_url = response.headers.get("Location")
+        if not session_url:
+            raise ProviderError(
+                "Drive did not return a resumable upload Location header."
+            )
+        return session_url
+
+    def _upload_file_to_session(
+        self,
+        session_url: str,
+        file: BinaryIO,
+        *,
+        content_type: str,
+        size: int,
+    ) -> dict[str, Any]:
+        """PUT *file* to a resumable session in ``_CHUNK_SIZE`` chunks."""
+        session = self._authorized_session()
+
+        if size == 0:
+            try:
+                response = session.put(
+                    session_url,
+                    data=b"",
+                    headers={
+                        "Content-Type": content_type,
+                        "Content-Range": "bytes */0",
+                    },
+                    timeout=60,
+                )
+                response.raise_for_status()
+            except Exception as exc:
+                raise ProviderError(f"Google Drive upload failed: {exc}") from exc
+            return self._json_or_empty(response)
+
+        offset = 0
+        while offset < size:
+            chunk = file.read(min(_CHUNK_SIZE, size - offset))
+            if not chunk:
+                raise ProviderError(
+                    "Google Drive upload ended before all bytes were sent."
+                )
+
+            start = offset
+            end = offset + len(chunk) - 1
+            try:
+                response = session.put(
+                    session_url,
+                    data=chunk,
+                    headers={
+                        "Content-Type": content_type,
+                        "Content-Range": f"bytes {start}-{end}/{size}",
+                    },
+                    timeout=600,
+                )
+            except Exception as exc:
+                raise ProviderError(
+                    f"Google Drive upload chunk failed: {exc}"
+                ) from exc
+
+            if response.status_code == 308:
+                offset = end + 1
+                continue
+
+            try:
+                response.raise_for_status()
+            except Exception as exc:
+                raise ProviderError(
+                    f"Google Drive upload failed: {exc}"
+                ) from exc
+            return self._json_or_empty(response)
+
+        raise ProviderError(
+            "Google Drive upload finished without a final response."
+        )
+
+    @staticmethod
+    def _json_or_empty(response: Any) -> dict[str, Any]:
+        if not getattr(response, "content", b""):
+            return {}
+        try:
+            return response.json()
+        except ValueError:
+            return {}
 
     def _build_oauth2_credentials(self):
         """Build OAuth2 refresh-token credentials (adapted from MuseWave-Backend).
@@ -265,12 +387,6 @@ class GoogleDriveProvider(BaseStorageProvider):
 
         logger.info("Google Drive: authenticated via service account")
         return creds
-
-    def _refresh_token_if_needed(self, creds) -> None:
-        """Refresh the access token if it has expired (used before raw HTTP calls)."""
-        if not creds.valid:
-            from google.auth.transport.requests import Request as GAuthRequest
-            creds.refresh(GAuthRequest())
 
     def _folder_id(self) -> str | None:
         return self.credentials.get("folder_id") or None
@@ -454,41 +570,18 @@ class GoogleDriveProvider(BaseStorageProvider):
     # Core CRUD
     # ------------------------------------------------------------------
 
-    def upload(
-        self,
-        file: BinaryIO,
-        path: str,
-        *,
-        content_type: str | None = None,
-        size: int | None = None,
-        folder: str | None = None,
-        **kwargs: Any,
-    ) -> UploadResult:
-        """Upload *file* using a resumable chunked session (5 MB chunks).
-
-        Chunked/resumable upload adapted from MuseWave-Backend for reliability
-        with larger files.
-        """
-        from googleapiclient.http import MediaIoBaseUpload
-
-        service = self._build_service()
-
-        # Measure size if not supplied (mirrors MuseWave-Backend upload_file)
-        if size is None and hasattr(file, "seek"):
-            file.seek(0, 2)
-            size = file.tell()
-            file.seek(0)
-
+    def _build_upload_metadata(
+        self, path: str, folder: str | None
+    ) -> dict[str, Any]:
+        """Build Drive file metadata, resolving the destination folder."""
         body: dict[str, Any] = {"name": path}
-        
-        # Use folder parameter if provided, otherwise fall back to credential-level folder_id
+
         if folder:
-            # For Google Drive, folder could be a folder ID or path
-            # If it looks like a folder ID (no slashes), use it directly
+            # A folder value with no slash is treated as a Drive folder ID;
+            # otherwise it is a path relative to the configured root.
             if "/" not in folder:
                 body["parents"] = [folder]
             else:
-                # It's a path, try to find or create the folder
                 parent_id = self._folder_id() or "root"
                 for part in folder.split("/"):
                     if part:
@@ -499,37 +592,52 @@ class GoogleDriveProvider(BaseStorageProvider):
             if folder_id:
                 body["parents"] = [folder_id]
 
-        media = MediaIoBaseUpload(
-            file,
-            mimetype=content_type or "application/octet-stream",
-            chunksize=_CHUNK_SIZE,
-            resumable=True,
+        return body
+
+    def upload(
+        self,
+        file: BinaryIO,
+        path: str,
+        *,
+        content_type: str | None = None,
+        size: int | None = None,
+        folder: str | None = None,
+        **kwargs: Any,
+    ) -> UploadResult:
+        """Upload *file* using a resumable chunked session (5 MB chunks)."""
+        file, size = self._prepare_file(file, size)
+        content_type = content_type or "application/octet-stream"
+        body = self._build_upload_metadata(path, folder)
+
+        session_url = self._start_resumable_session(
+            metadata=body,
+            content_type=content_type,
+            size=size,
         )
-        try:
-            response = (
-                service.files()
-                .create(
-                    body=body,
-                    media_body=media,
-                    fields="id, name, size, mimeType, webViewLink, webContentLink",
-                    supportsAllDrives=True,
-                )
-                .execute()
+        response = self._upload_file_to_session(
+            session_url,
+            file,
+            content_type=content_type,
+            size=size,
+        )
+
+        file_id = response.get("id")
+        if not file_id:
+            raise ProviderError(
+                "Google Drive upload completed without returning a file id."
             )
-        except Exception as exc:
-            raise ProviderError(f"Google Drive upload failed: {exc}") from exc
 
         logger.info(
             "Google Drive: uploaded '%s' (file_id=%s, folder=%s)",
-            path, response["id"], folder,
+            path, file_id, folder,
         )
         return UploadResult(
-            provider_file_id=response["id"],
+            provider_file_id=file_id,
             url=response.get("webViewLink") or response.get("webContentLink"),
             metadata={
                 "mime_type": response.get("mimeType"),
-                "size": response.get("size"),
-                "name": response.get("name"),
+                "size": response.get("size") or size,
+                "name": response.get("name") or path,
             },
         )
 
@@ -548,128 +656,115 @@ class GoogleDriveProvider(BaseStorageProvider):
         end: int | None = None,
         **kwargs: Any,
     ) -> Generator[bytes, None, None]:
-        """Yield byte chunks for *file_id*, honouring Range byte offsets.
+        """Yield byte chunks for *file_id*, honouring Range byte offsets."""
+        meta = self._drive_request(
+            "GET",
+            f"/files/{file_id}",
+            label="metadata fetch",
+            params={
+                "fields": "size, mimeType",
+                "supportsAllDrives": "true",
+            },
+        ).json()
 
-        Adapted from MuseWave-Backend ``stream_file_chunks()``.  Uses the same
-        5 MB chunk size and correctly slices each chunk to honour the requested
-        *start* / *end* byte window.
-        """
-        from googleapiclient.http import MediaIoBaseDownload
-
-        service = self._build_service()
-
-        try:
-            meta = (
-                service.files()
-                .get(fileId=file_id, fields="size, mimeType", supportsAllDrives=True)
-                .execute()
-            )
-        except Exception as exc:
-            raise ProviderError(f"Google Drive metadata fetch failed: {exc}") from exc
-
-        total_size = int(meta.get("size", 0))
+        total_size = int(meta.get("size") or 0)
+        if total_size == 0:
+            return
         if end is None or end >= total_size:
             end = total_size - 1
+        if start < 0:
+            start = 0
+        if start > end:
+            return
 
-        request = service.files().get_media(fileId=file_id)
-        buffer = io.BytesIO()
-        downloader = MediaIoBaseDownload(buffer, request, chunksize=_CHUNK_SIZE)
+        response = self._drive_request(
+            "GET",
+            f"/files/{file_id}",
+            label="stream",
+            params={"alt": "media", "supportsAllDrives": "true"},
+            headers={"Range": f"bytes={start}-{end}"},
+            stream=True,
+            timeout=120,
+        )
 
-        bytes_yielded = 0
-        done = False
-        while not done:
-            try:
-                _status, done = downloader.next_chunk()
-            except Exception as exc:
-                raise ProviderError(f"Google Drive stream failed: {exc}") from exc
+        offset = start if response.status_code == 206 else 0
+        try:
+            for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
+                if not chunk:
+                    continue
 
-            buffer.seek(0)
-            chunk = buffer.read()
-            buffer.seek(0)
-            buffer.truncate(0)
+                chunk_start = offset
+                chunk_end = offset + len(chunk) - 1
+                offset += len(chunk)
 
-            chunk_start = bytes_yielded
-            chunk_end = bytes_yielded + len(chunk) - 1
+                if chunk_end < start:
+                    continue
+                if chunk_start > end:
+                    return
 
-            if chunk_end < start:
-                bytes_yielded += len(chunk)
-                continue
-            if chunk_start > end:
-                return
-
-            slice_start = max(0, start - chunk_start)
-            slice_end = min(len(chunk), end - chunk_start + 1)
-            yield chunk[slice_start:slice_end]
-            bytes_yielded += len(chunk)
+                slice_start = max(0, start - chunk_start)
+                slice_end = min(len(chunk), end - chunk_start + 1)
+                yield chunk[slice_start:slice_end]
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(f"Google Drive stream failed: {exc}") from exc
+        finally:
+            response.close()
 
     def delete(self, file_id: str, **kwargs: Any) -> None:
-        service = self._build_service()
-        try:
-            service.files().delete(
-                fileId=file_id, supportsAllDrives=True
-            ).execute()
-        except Exception as exc:
-            raise ProviderError(f"Google Drive delete failed: {exc}") from exc
+        self._drive_request(
+            "DELETE",
+            f"/files/{file_id}",
+            label="delete",
+            params={"supportsAllDrives": "true"},
+        )
         logger.info("Google Drive: deleted file_id=%s", file_id)
 
     def update(self, file_id: str, **kwargs: Any) -> dict[str, Any]:
-        service = self._build_service()
+        fields = "id, name, mimeType, webViewLink, webContentLink"
         body: dict[str, Any] = {}
         if "name" in kwargs:
             body["name"] = kwargs["name"]
 
-        # Support updating file content as well (adapted from MuseWave update_file)
         file_obj = kwargs.get("file")
         if file_obj is not None:
-            from googleapiclient.http import MediaIoBaseUpload
-            mime = kwargs.get("content_type", "application/octet-stream")
-            media = MediaIoBaseUpload(file_obj, mimetype=mime, chunksize=_CHUNK_SIZE, resumable=True)
-            try:
-                response = (
-                    service.files()
-                    .update(
-                        fileId=file_id,
-                        body=body,
-                        media_body=media,
-                        fields="id, name, mimeType, webViewLink, webContentLink",
-                        supportsAllDrives=True,
-                    )
-                    .execute()
-                )
-            except Exception as exc:
-                raise ProviderError(f"Google Drive update failed: {exc}") from exc
+            file_obj, size = self._prepare_file(file_obj, kwargs.get("size"))
+            content_type = kwargs.get("content_type") or "application/octet-stream"
+            session_url = self._start_resumable_session(
+                metadata=body,
+                content_type=content_type,
+                size=size,
+                file_id=file_id,
+            )
+            response = self._upload_file_to_session(
+                session_url,
+                file_obj,
+                content_type=content_type,
+                size=size,
+            )
         else:
-            try:
-                response = (
-                    service.files()
-                    .update(
-                        fileId=file_id,
-                        body=body,
-                        fields="id, name, mimeType, webViewLink, webContentLink",
-                        supportsAllDrives=True,
-                    )
-                    .execute()
-                )
-            except Exception as exc:
-                raise ProviderError(f"Google Drive update failed: {exc}") from exc
+            response = self._drive_request(
+                "PATCH",
+                f"/files/{file_id}",
+                label="update",
+                params={"supportsAllDrives": "true", "fields": fields},
+                json=body,
+            ).json()
 
         logger.info("Google Drive: updated file_id=%s", file_id)
         return response
 
     def get_url(self, file_id: str, **kwargs: Any) -> str:
-        service = self._build_service()
-        try:
-            response = (
-                service.files()
-                .get(
-                    fileId=file_id,
-                    fields="id, webViewLink, webContentLink",
-                    supportsAllDrives=True,
-                )
-                .execute()
-            )
-        except Exception as exc:
-            raise ProviderError(f"Google Drive get_url failed: {exc}") from exc
+        response = self._drive_request(
+            "GET",
+            f"/files/{file_id}",
+            label="get_url",
+            params={
+                "fields": "id, webViewLink, webContentLink",
+                "supportsAllDrives": "true",
+            },
+        ).json()
         return response.get("webViewLink") or response.get("webContentLink") or ""
 
     # ------------------------------------------------------------------
@@ -690,62 +785,18 @@ class GoogleDriveProvider(BaseStorageProvider):
         The client PUTs the file bytes directly to ``upload_url``.  After
         completion Drive responds with the new file metadata.
         """
-        import requests as req_lib
-
-        service = self._build_service()
-        creds = service._http.credentials  # type: ignore[attr-defined]
-        self._refresh_token_if_needed(creds)
-
-        headers = {
-            "Authorization": f"Bearer {creds.token}",
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Type": content_type or "application/octet-stream",
-        }
-        if size is not None:
-            headers["X-Upload-Content-Length"] = str(size)
-
-        body: dict[str, Any] = {"name": path}
-        
-        # Use folder parameter if provided, otherwise fall back to credential-level folder_id
-        if folder:
-            # For Google Drive, folder could be a folder ID or path
-            # If it looks like a folder ID (no slashes), use it directly
-            if "/" not in folder:
-                body["parents"] = [folder]
-            else:
-                # It's a path, try to find or create the folder
-                parent_id = self._folder_id() or "root"
-                for part in folder.split("/"):
-                    if part:
-                        parent_id = self.find_or_create_folder(part, parent_id)
-                body["parents"] = [parent_id]
-        else:
-            folder_id = self._folder_id()
-            if folder_id:
-                body["parents"] = [folder_id]
-
-        resp = req_lib.post(
-            "https://www.googleapis.com/upload/drive/v3/files"
-            "?uploadType=resumable&supportsAllDrives=true",
-            headers=headers,
-            data=json.dumps(body),
-            timeout=30,
+        content_type = content_type or "application/octet-stream"
+        body = self._build_upload_metadata(path, folder)
+        session_url = self._start_resumable_session(
+            metadata=body,
+            content_type=content_type,
+            size=size,
         )
-        if resp.status_code >= 300:
-            raise ProviderError(
-                f"Failed to start Drive resumable upload: "
-                f"{resp.status_code} {resp.text}"
-            )
-        session_url = resp.headers.get("Location")
-        if not session_url:
-            raise ProviderError(
-                "Drive did not return a resumable upload Location header."
-            )
 
         return DirectUploadTicket(
             upload_url=session_url,
             method="PUT",
-            headers={"Content-Type": content_type or "application/octet-stream"},
+            headers={"Content-Type": content_type},
             provider_ref={"path": path},
         )
 
@@ -758,21 +809,17 @@ class GoogleDriveProvider(BaseStorageProvider):
             raise ProviderError(
                 "Google Drive finalize requires `provider_file_id`."
             )
-        service = self._build_service()
-        try:
-            response = (
-                service.files()
-                .get(
-                    fileId=provider_file_id,
-                    fields="id, name, size, mimeType, webViewLink, webContentLink",
-                    supportsAllDrives=True,
-                )
-                .execute()
-            )
-        except Exception as exc:
-            raise ProviderError(
-                f"Google Drive finalize lookup failed: {exc}"
-            ) from exc
+        response = self._drive_request(
+            "GET",
+            f"/files/{provider_file_id}",
+            label="finalize lookup",
+            params={
+                "fields": (
+                    "id, name, size, mimeType, webViewLink, webContentLink"
+                ),
+                "supportsAllDrives": "true",
+            },
+        ).json()
 
         return UploadResult(
             provider_file_id=response["id"],

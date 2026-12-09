@@ -932,7 +932,7 @@ There are **no environment-level storage fallbacks**. Every App must register a 
 
 ### Google Drive provider notes
 
-- **Chunked/resumable uploads** — 5 MB chunks via `MediaIoBaseUpload(resumable=True)`.
+- **Chunked/resumable uploads** — 5 MB chunks over the Drive REST API using a `requests`-based authorized session (works through the PythonAnywhere free-tier proxy).
 - **Range-aware streaming** — `GET /api/files/{id}/stream/` proxies the file in 5 MB chunks and honours `Range` headers, enabling seeking in audio/video players.
 - **Folder helper** — `find_or_create_folder(name, parent_id)` builds Drive folder hierarchies on demand.
 - **Capability advertisement** — `supports_streaming: true` is reported by `GET /api/providers/`.
