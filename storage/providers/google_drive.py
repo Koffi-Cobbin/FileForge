@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 _SCOPES = ["https://www.googleapis.com/auth/drive"]
 _CHUNK_SIZE = 5 * 1024 * 1024  # 5 MB — matches MuseWave default
+_DRIVE_API = "https://www.googleapis.com/drive/v3"
 
 
 class GoogleDriveProvider(BaseStorageProvider):
@@ -50,6 +51,7 @@ class GoogleDriveProvider(BaseStorageProvider):
     def __init__(self, credentials: Mapping[str, Any] | None = None) -> None:
         super().__init__(credentials)
         self._service = None  # lazy-initialised
+        self._session = None  # lazy-initialised requests session
 
     _OAUTH2_KEYS = (
         "oauth2_client_id",
@@ -156,6 +158,52 @@ class GoogleDriveProvider(BaseStorageProvider):
         self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
         return self._service
 
+    def _authorized_session(self):
+        """Return a cached ``requests``-based Drive session.
+
+        ``googleapiclient`` uses ``httplib2`` by default, which cannot reach
+        the internet through the PythonAnywhere outbound proxy on free
+        accounts.  ``google-auth``'s ``AuthorizedSession`` uses ``requests``,
+        which does honour the proxy, so folder operations use it instead.
+        """
+        if self._session is not None:
+            return self._session
+
+        try:
+            from google.auth.transport.requests import AuthorizedSession
+        except ImportError as exc:
+            raise ProviderConfigurationError(
+                "google-auth with requests support is not installed"
+            ) from exc
+
+        creds = self._build_oauth2_credentials() or self._build_service_account_credentials()
+        if creds is None:
+            raise ProviderConfigurationError(
+                "Google Drive provider requires OAuth2 credentials "
+                "(oauth2_client_id / oauth2_client_secret / oauth2_refresh_token) "
+                "or service-account credentials "
+                "(service_account_json or service_account_file)."
+            )
+
+        self._session = AuthorizedSession(creds)
+        return self._session
+
+    def _drive_request(self, method: str, path: str, *, label: str, **kwargs: Any):
+        """Issue a Drive REST request through the requests-based session."""
+        try:
+            response = self._authorized_session().request(
+                method,
+                f"{_DRIVE_API}{path}",
+                timeout=30,
+                **kwargs,
+            )
+            response.raise_for_status()
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(f"Google Drive {label} failed: {exc}") from exc
+        return response
+
     def _build_oauth2_credentials(self):
         """Build OAuth2 refresh-token credentials (adapted from MuseWave-Backend).
 
@@ -238,7 +286,6 @@ class GoogleDriveProvider(BaseStorageProvider):
 
     def _find_folder(self, name: str, parent_id: str) -> dict[str, Any] | None:
         """Return metadata for the folder *name* inside *parent_id*, if any."""
-        service = self._build_service()
         safe_name = self._escape_query_value(name)
         query = (
             f"mimeType='application/vnd.google-apps.folder' "
@@ -246,21 +293,19 @@ class GoogleDriveProvider(BaseStorageProvider):
             f"and '{parent_id}' in parents "
             f"and trashed=false"
         )
-        try:
-            results = (
-                service.files()
-                .list(
-                    q=query,
-                    fields="files(id, name, createdTime, modifiedTime)",
-                    spaces="drive",
-                    pageSize=1000,
-                    supportsAllDrives=True,
-                    includeItemsFromAllDrives=True,
-                )
-                .execute()
-            )
-        except Exception as exc:
-            raise ProviderError(f"Google Drive folder search failed: {exc}") from exc
+        results = self._drive_request(
+            "GET",
+            "/files",
+            label="folder search",
+            params={
+                "q": query,
+                "fields": "files(id, name, createdTime, modifiedTime)",
+                "spaces": "drive",
+                "pageSize": 1000,
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            },
+        ).json()
 
         files = results.get("files", [])
         return files[0] if files else None
@@ -275,20 +320,18 @@ class GoogleDriveProvider(BaseStorageProvider):
         if existing is not None:
             return existing["id"]
 
-        service = self._build_service()
         metadata = {
             "name": name,
             "mimeType": "application/vnd.google-apps.folder",
             "parents": [parent_id],
         }
-        try:
-            folder = (
-                service.files()
-                .create(body=metadata, fields="id", supportsAllDrives=True)
-                .execute()
-            )
-        except Exception as exc:
-            raise ProviderError(f"Google Drive folder creation failed: {exc}") from exc
+        folder = self._drive_request(
+            "POST",
+            "/files",
+            label="folder creation",
+            params={"supportsAllDrives": "true", "fields": "id"},
+            json=metadata,
+        ).json()
 
         logger.info(
             "Google Drive: created folder '%s' (id=%s) under parent=%s",
@@ -297,21 +340,15 @@ class GoogleDriveProvider(BaseStorageProvider):
         return folder["id"]
 
     def _get_folder_metadata(self, folder_id: str) -> dict[str, Any]:
-        service = self._build_service()
-        try:
-            return (
-                service.files()
-                .get(
-                    fileId=folder_id,
-                    fields="id, name, createdTime, modifiedTime",
-                    supportsAllDrives=True,
-                )
-                .execute()
-            )
-        except Exception as exc:
-            raise ProviderError(
-                f"Google Drive folder metadata fetch failed: {exc}"
-            ) from exc
+        return self._drive_request(
+            "GET",
+            f"/files/{folder_id}",
+            label="folder metadata fetch",
+            params={
+                "fields": "id, name, createdTime, modifiedTime",
+                "supportsAllDrives": "true",
+            },
+        ).json()
 
     def _resolve_folder_path(
         self, path: str, *, create: bool = False
@@ -348,28 +385,25 @@ class GoogleDriveProvider(BaseStorageProvider):
     def list_folders(self, path: str = "", **kwargs: Any) -> list[dict[str, Any]]:
         """List child folders under *path* relative to the configured root."""
         parent_id, normalized = self._resolve_folder_path(path)
-        service = self._build_service()
         query = (
             "mimeType='application/vnd.google-apps.folder' "
             f"and '{parent_id}' in parents "
             "and trashed=false"
         )
-        try:
-            results = (
-                service.files()
-                .list(
-                    q=query,
-                    fields="files(id, name, createdTime, modifiedTime)",
-                    spaces="drive",
-                    orderBy="name",
-                    pageSize=1000,
-                    supportsAllDrives=True,
-                    includeItemsFromAllDrives=True,
-                )
-                .execute()
-            )
-        except Exception as exc:
-            raise ProviderError(f"Google Drive folder listing failed: {exc}") from exc
+        results = self._drive_request(
+            "GET",
+            "/files",
+            label="folder listing",
+            params={
+                "q": query,
+                "fields": "files(id, name, createdTime, modifiedTime)",
+                "spaces": "drive",
+                "orderBy": "name",
+                "pageSize": 1000,
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            },
+        ).json()
 
         folders = []
         for item in results.get("files", []):
@@ -406,15 +440,12 @@ class GoogleDriveProvider(BaseStorageProvider):
             raise ProviderError("Google Drive folder path must not be empty.")
 
         folder_id, _ = self._resolve_folder_path(normalized)
-        service = self._build_service()
-        try:
-            service.files().delete(
-                fileId=folder_id, supportsAllDrives=True
-            ).execute()
-        except Exception as exc:
-            raise ProviderError(
-                f"Google Drive folder deletion failed: {exc}"
-            ) from exc
+        self._drive_request(
+            "DELETE",
+            f"/files/{folder_id}",
+            label="folder deletion",
+            params={"supportsAllDrives": "true"},
+        )
         logger.info(
             "Google Drive: deleted folder '%s' (id=%s)", normalized, folder_id
         )
