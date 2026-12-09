@@ -302,7 +302,7 @@ FileForge does **not** fall back to environment-level storage credentials. Every
 
 > **Changed in v2.0 / v2.1**
 >
-> The honour-system `X-App-Owner` header has been fully removed. Owner identity is derived exclusively from the authenticated API key's App `owner_slug`. There is no header-based fallback. All requests to the storage API (`/api/`) must supply a valid API key.
+> The honour-system `X-App-Owner` header has been fully removed. Owner identity is derived exclusively from the authenticated API key's App `owner_slug`. There is no header-based fallback. All requests to the storage API (`/api/`) must supply a valid API key, except the public `/api/health/` and `/api/providers/` discovery endpoints.
 
 ### 4.1 Developer Accounts (JWT)
 
@@ -633,11 +633,13 @@ Marks a key as inactive. The key immediately stops authenticating. Returns 200 w
 
 ## 6. Storage API Reference (`/api/`)
 
-All storage endpoints require a valid API key in the Authorization header:
+Authenticated storage endpoints require a valid API key in the Authorization header:
 
 ```http
 Authorization: Bearer ffk_<your_api_key>
 ```
+
+Exceptions: `GET /api/health/` and `GET /api/providers/` are public and require no authentication.
 
 The owner is resolved automatically from the API key's App. The `X-App-Owner` header is not supported and has no effect.
 
@@ -662,6 +664,8 @@ Public — no authentication required. Returns liveness status and registered pr
 ### 6.2 Providers
 
 #### `GET /api/providers/`
+
+Public — no authentication required. Provider capabilities are global and contain no App-specific data.
 
 **Response — 200 OK**
 

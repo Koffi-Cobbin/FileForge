@@ -196,7 +196,7 @@ Authorization: Bearer ffk_xK3mAbc123...
 | Async tasks | `storage/tasks/file_tasks.py` | `process_file_upload`, `cleanup_temp_files` |
 | Utilities | `storage/utils/` | Disk temp storage; upload-strategy threshold helper |
 | Storage models | `storage/models.py` | `File`, `StorageCredential` |
-| Storage API | `storage/views.py`, `storage/urls.py` | DRF views mounted at `/api/` — require API key auth; also hosts the JWT provider-credential views mounted under `/auth/apps/{id}/providers/` |
+| Storage API | `storage/views.py`, `storage/urls.py` | DRF views mounted at `/api/` — mostly API key auth; `/api/health/` and `/api/providers/` are public; also hosts the JWT provider-credential views mounted under `/auth/apps/{id}/providers/` |
 | Sheets models | `sheets/models.py` | `SheetEndpoint` — per-App sheet configuration |
 | Sheets service | `sheets/services/sheets_manager.py` | Google Sheets read/write orchestration and service-account auth |
 | Sheets API | `sheets/views.py`, `sheets/urls.py`, `sheets/management_urls.py` | Management endpoints under `/auth/apps/{id}/sheets/`; data endpoints under `/api/sheets/` |
@@ -224,12 +224,12 @@ Authorization: Bearer ffk_xK3mAbc123...
 | `GET/PATCH/DELETE` | `/auth/apps/{id}/sheets/{id}/` | Sheet endpoint detail and method configuration |
 | `GET` | `/auth/apps/{id}/sheets/service-account/` | Get the service-account email |
 
-### Storage API (`/api/`) — API key required
+### Storage API (`/api/`) — API key required (except public discovery)
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/health/` | Liveness probe (public) |
-| `GET` | `/api/providers/` | Registered providers and capabilities |
+| `GET` | `/api/providers/` | Registered providers and capabilities (public) |
 | `GET/POST` | `/api/credentials/` | List / upsert per-app credentials |
 | `GET/PATCH/DELETE` | `/api/credentials/{id}/` | Credential detail |
 | `GET/POST` | `/api/files/` | List files / upload (async or sync mode) |
@@ -300,9 +300,10 @@ Host: localhost:5000
 
 #### `GET /api/providers/` — List providers and capabilities
 
+Public — no authentication required.
+
 ```http
 GET /api/providers/ HTTP/1.1
-Authorization: Bearer ffk_xK3mAbc123...
 ```
 
 ```json

@@ -408,10 +408,14 @@ class DirectUploadCompleteView(APIView):
 # ---------------------------------------------------------------------------
 
 class ProviderListView(APIView):
-    """``GET /api/providers/`` — list available providers."""
+    """``GET /api/providers/`` — list available providers.
 
-    authentication_classes = [ApiKeyAuthentication]
-    permission_classes = [IsAuthenticatedApp]
+    Public — provider capabilities are global and contain no App data, so
+    no API key is required.
+    """
+
+    authentication_classes = []
+    permission_classes = []
     # Browser visits get a read-only browsable page; API clients still get
     # JSON. The page omits forms because writes require an Authorization
     # header a plain HTML form cannot send.

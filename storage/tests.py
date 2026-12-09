@@ -73,14 +73,21 @@ class DataPlaneRendererTests(APITestCase):
         self.assertNotIn(b"<form", response.content)
         self.assertNotIn(b"Raw data", response.content)
 
-    def test_authenticated_browser_accept_returns_read_only_html(self):
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.raw_key}")
+    def test_providers_browser_accept_returns_read_only_html_without_auth(self):
         response = self.client.get("/api/providers/", HTTP_ACCEPT=BROWSER_ACCEPT)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("text/html", response["Content-Type"])
         self.assertIn(b"<html", response.content)
         self.assertNotIn(b"<form", response.content)
         self.assertNotIn(b"Raw data", response.content)
+
+    def test_providers_json_is_public(self):
+        response = self.client.get("/api/providers/", HTTP_ACCEPT="application/json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        providers = response.json()["providers"]
+        names = {provider["name"] for provider in providers}
+        self.assertIn("google_drive", names)
+        self.assertIn("cloudinary", names)
 
     def test_json_accept_still_returns_json(self):
         response = self.client.get("/api/health/", HTTP_ACCEPT="application/json")
